@@ -1,0 +1,229 @@
+{
+  "error": {
+    "$defs": {
+      "ErrorCode": {
+        "enum": [
+          "VALIDATION_ERROR",
+          "NOT_FOUND",
+          "ACCESS_DENIED",
+          "PROJECT_UNAVAILABLE",
+          "STORAGE_UNAVAILABLE",
+          "READ_ONLY",
+          "CONFLICT",
+          "IDEMPOTENCY_MISMATCH",
+          "UNSUPPORTED_SCHEMA",
+          "BUSY",
+          "DISK_FULL",
+          "IO_ERROR",
+          "RECOVERY_REQUIRED",
+          "CURSOR_EXPIRED",
+          "INTEGRATION_UNAVAILABLE"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "code": {
+        "$ref": "#/$defs/ErrorCode"
+      },
+      "current": true,
+      "field_errors": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "type": "object"
+      },
+      "message": {
+        "type": "string"
+      },
+      "request_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "retryable": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "code",
+      "current",
+      "field_errors",
+      "message",
+      "request_id",
+      "retryable"
+    ],
+    "title": "ApiError",
+    "type": "object"
+  },
+  "method": "projects.get",
+  "params": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "project_id": {
+        "format": "uuid",
+        "type": "string"
+      }
+    },
+    "required": [
+      "project_id"
+    ],
+    "title": "ProjectId",
+    "type": "object"
+  },
+  "result": {
+    "$defs": {
+      "Availability": {
+        "enum": [
+          "available",
+          "unavailable",
+          "read_only",
+          "schema_unsupported"
+        ],
+        "type": "string"
+      },
+      "Diagnostic": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "$ref": "#/$defs/ErrorCode"
+          },
+          "message": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "code",
+          "message"
+        ],
+        "type": "object"
+      },
+      "ErrorCode": {
+        "enum": [
+          "VALIDATION_ERROR",
+          "NOT_FOUND",
+          "ACCESS_DENIED",
+          "PROJECT_UNAVAILABLE",
+          "STORAGE_UNAVAILABLE",
+          "READ_ONLY",
+          "CONFLICT",
+          "IDEMPOTENCY_MISMATCH",
+          "UNSUPPORTED_SCHEMA",
+          "BUSY",
+          "DISK_FULL",
+          "IO_ERROR",
+          "RECOVERY_REQUIRED",
+          "CURSOR_EXPIRED",
+          "INTEGRATION_UNAVAILABLE"
+        ],
+        "type": "string"
+      },
+      "Project": {
+        "additionalProperties": false,
+        "properties": {
+          "archived_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "schema_version": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "archived_at",
+          "created_at",
+          "description",
+          "id",
+          "name",
+          "revision",
+          "schema_version",
+          "updated_at"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "availability": {
+        "$ref": "#/$defs/Availability"
+      },
+      "canonical_path": {
+        "type": "string"
+      },
+      "diagnostics": {
+        "items": {
+          "$ref": "#/$defs/Diagnostic"
+        },
+        "type": "array"
+      },
+      "etag": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "name": {
+        "type": "string"
+      },
+      "project": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Project"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "project_id": {
+        "format": "uuid",
+        "type": "string"
+      }
+    },
+    "required": [
+      "availability",
+      "canonical_path",
+      "diagnostics",
+      "etag",
+      "name",
+      "project",
+      "project_id"
+    ],
+    "title": "ProjectView",
+    "type": "object"
+  }
+}

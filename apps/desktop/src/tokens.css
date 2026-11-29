@@ -1,0 +1,2 @@
+:root { color-scheme: light dark; --background: #f5f6f3; --surface: #fff; --text: #202d2a; --muted: #60716a; --line: #dce3de; --accent: #236447; --accent-text: #fff; --soft: #edf5ef; --focus: #6aa689; --danger: #8d332d; --danger-bg: #fff0ed; }
+@media (prefers-color-scheme: dark) { :root { --background: #151c19; --surface: #1e2823; --text: #edf4ef; --muted: #a5b7ab; --line: #35473c; --accent: #9bd7ae; --accent-text: #102719; --soft: #243b2d; --focus: #9bd7ae; --danger: #ffc5bd; --danger-bg: #3c2422; } }

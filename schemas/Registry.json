@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Registry",
+  "type": "object",
+  "properties": {
+    "personal_project_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "projects": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/RegistryEntry"
+      }
+    },
+    "revision": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "schema_version": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "personal_project_id",
+    "projects",
+    "revision",
+    "schema_version"
+  ],
+  "$defs": {
+    "RegistryEntry": {
+      "type": "object",
+      "properties": {
+        "canonical_path": {
+          "type": "string"
+        },
+        "connected_at": {
+          "type": "string"
+        },
+        "last_known_name": {
+          "type": "string"
+        },
+        "project_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "project_id",
+        "canonical_path",
+        "connected_at",
+        "last_known_name"
+      ]
+    }
+  }
+}

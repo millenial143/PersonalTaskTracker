@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "UpdateTask",
+  "type": "object",
+  "properties": {
+    "expected_etag": {
+      "type": "string"
+    },
+    "patch": {
+      "$ref": "#/$defs/TaskPatch"
+    },
+    "project_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "request_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "task_id": {
+      "type": "string",
+      "format": "uuid"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "request_id",
+    "project_id",
+    "task_id",
+    "expected_etag",
+    "patch"
+  ],
+  "$defs": {
+    "TaskPatch": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskStatus"
+            }
+          ],
+          "default": null
+        },
+        "title": {
+          "type": [
+            "string"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "TaskStatus": {
+      "type": "string",
+      "enum": [
+        "todo",
+        "doing",
+        "waiting",
+        "done",
+        "canceled"
+      ]
+    }
+  }
+}

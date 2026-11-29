@@ -1,0 +1,164 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CreateTask",
+  "type": "object",
+  "properties": {
+    "checklist": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ChecklistItem"
+      }
+    },
+    "description": {
+      "type": "string",
+      "default": ""
+    },
+    "due": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Due"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "extensions": {
+      "type": "object",
+      "additionalProperties": true,
+      "default": {}
+    },
+    "file_links": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/FileLink"
+      }
+    },
+    "planned_on": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "priority": {
+      "$ref": "#/$defs/Priority",
+      "default": "none"
+    },
+    "project_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "request_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "tags": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "string"
+      }
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "request_id",
+    "project_id",
+    "title"
+  ],
+  "$defs": {
+    "ChecklistItem": {
+      "type": "object",
+      "properties": {
+        "done": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "text",
+        "done"
+      ]
+    },
+    "Due": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "date": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "date"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "date"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "at": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "datetime"
+            },
+            "timezone": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "at",
+            "timezone"
+          ]
+        }
+      ]
+    },
+    "FileLink": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "label"
+      ]
+    },
+    "Priority": {
+      "type": "string",
+      "enum": [
+        "none",
+        "low",
+        "medium",
+        "high"
+      ]
+    }
+  }
+}

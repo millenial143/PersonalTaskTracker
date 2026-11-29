@@ -1,0 +1,171 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ProjectsList",
+  "type": "object",
+  "properties": {
+    "personal_project_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "projects": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ProjectView"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "personal_project_id",
+    "projects"
+  ],
+  "$defs": {
+    "Availability": {
+      "type": "string",
+      "enum": [
+        "available",
+        "unavailable",
+        "read_only",
+        "schema_unsupported"
+      ]
+    },
+    "Diagnostic": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "message": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "code",
+        "message"
+      ]
+    },
+    "ErrorCode": {
+      "type": "string",
+      "enum": [
+        "VALIDATION_ERROR",
+        "NOT_FOUND",
+        "ACCESS_DENIED",
+        "PROJECT_UNAVAILABLE",
+        "STORAGE_UNAVAILABLE",
+        "READ_ONLY",
+        "CONFLICT",
+        "IDEMPOTENCY_MISMATCH",
+        "UNSUPPORTED_SCHEMA",
+        "BUSY",
+        "DISK_FULL",
+        "IO_ERROR",
+        "RECOVERY_REQUIRED",
+        "CURSOR_EXPIRED",
+        "INTEGRATION_UNAVAILABLE"
+      ]
+    },
+    "Project": {
+      "type": "object",
+      "properties": {
+        "archived_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "name": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "schema_version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "updated_at": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "archived_at",
+        "created_at",
+        "description",
+        "id",
+        "name",
+        "revision",
+        "schema_version",
+        "updated_at"
+      ]
+    },
+    "ProjectView": {
+      "type": "object",
+      "properties": {
+        "availability": {
+          "$ref": "#/$defs/Availability"
+        },
+        "canonical_path": {
+          "type": "string"
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Diagnostic"
+          }
+        },
+        "etag": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "project": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Project"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "project_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "availability",
+        "canonical_path",
+        "diagnostics",
+        "etag",
+        "name",
+        "project",
+        "project_id"
+      ]
+    }
+  }
+}

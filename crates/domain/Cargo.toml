@@ -1,0 +1,13 @@
+[package]
+name = "ltt-domain"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+schemars = { version = "1.2.3", features = ["uuid1"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono-tz = "0.10"
+unicode-casefold = "0.2"
