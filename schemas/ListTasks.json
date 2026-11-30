@@ -9,6 +9,28 @@
         "null"
       ]
     },
+    "due_from": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "due_to": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "has_dates": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "include_deleted": {
+      "type": "boolean",
+      "default": false
+    },
     "include_done": {
       "type": "boolean",
       "default": false
@@ -21,13 +43,81 @@
       "format": "uint",
       "minimum": 0
     },
+    "planned_from": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "planned_to": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "priorities": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Priority"
+      }
+    },
     "project_id": {
-      "type": "string",
+      "type": [
+        "string",
+        "null"
+      ],
       "format": "uuid"
+    },
+    "project_ids": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "string",
+        "format": "uuid"
+      }
+    },
+    "query": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "statuses": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/TaskStatus"
+      }
+    },
+    "tags": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "string"
+      }
     }
   },
   "additionalProperties": false,
-  "required": [
-    "project_id"
-  ]
+  "$defs": {
+    "Priority": {
+      "type": "string",
+      "enum": [
+        "none",
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "TaskStatus": {
+      "type": "string",
+      "enum": [
+        "todo",
+        "doing",
+        "waiting",
+        "done",
+        "canceled"
+      ]
+    }
+  }
 }

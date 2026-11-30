@@ -31,22 +31,166 @@
     "patch"
   ],
   "$defs": {
+    "ChecklistItem": {
+      "type": "object",
+      "properties": {
+        "done": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "text",
+        "done"
+      ]
+    },
+    "Due": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "date": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "date"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "date"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "at": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "datetime"
+            },
+            "timezone": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "at",
+            "timezone"
+          ]
+        }
+      ]
+    },
+    "FileLink": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "label"
+      ]
+    },
+    "Priority": {
+      "type": "string",
+      "enum": [
+        "none",
+        "low",
+        "medium",
+        "high"
+      ]
+    },
     "TaskPatch": {
       "type": "object",
       "properties": {
+        "checklist": {
+          "type": [
+            "array"
+          ],
+          "items": {
+            "$ref": "#/$defs/ChecklistItem"
+          }
+        },
+        "description": {
+          "type": [
+            "string"
+          ]
+        },
+        "due": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Due"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "extensions": {
+          "type": [
+            "object"
+          ],
+          "additionalProperties": true
+        },
+        "file_links": {
+          "type": [
+            "array"
+          ],
+          "items": {
+            "$ref": "#/$defs/FileLink"
+          }
+        },
+        "planned_on": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "priority": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Priority"
+            }
+          ]
+        },
         "status": {
           "anyOf": [
             {
               "$ref": "#/$defs/TaskStatus"
             }
+          ]
+        },
+        "tags": {
+          "type": [
+            "array"
           ],
-          "default": null
+          "items": {
+            "type": "string"
+          }
         },
         "title": {
           "type": [
             "string"
-          ],
-          "default": null
+          ]
         }
       },
       "additionalProperties": false

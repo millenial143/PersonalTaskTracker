@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AccessUpdate",
+  "type": "object",
+  "properties": {
+    "enabled": {
+      "type": "boolean"
+    },
+    "expected_etag": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "profile_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "project_context": {
+      "type": "boolean"
+    },
+    "project_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "format": "uuid"
+      }
+    },
+    "request_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "write": {
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "request_id",
+    "profile_id",
+    "expected_etag",
+    "name",
+    "project_ids",
+    "write",
+    "project_context",
+    "enabled"
+  ]
+}

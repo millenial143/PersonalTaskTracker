@@ -20,7 +20,17 @@ fn main() {
         CreateTask,
         UpdateTask,
         Empty,
-        ProjectId
+        ProjectId,
+        MutateTask,
+        CopyTask,
+        DashboardQuery,
+        Dashboard,
+        AccessProfile,
+        ProfileView,
+        AccessList,
+        AccessCreate,
+        AccessUpdate,
+        AccessRevoke
     );
     let methods = root.join("schemas/methods");
     std::fs::create_dir_all(&methods).unwrap();
@@ -32,4 +42,12 @@ fn main() {
     method!("tasks.get", GetTask, TaskView);
     method!("tasks.create", CreateTask, TaskView);
     method!("tasks.update", UpdateTask, TaskView);
+    method!("tasks.delete", MutateTask, TaskView);
+    method!("tasks.restore", MutateTask, TaskView);
+    method!("tasks.copy", CopyTask, TaskView);
+    method!("dashboard.get", DashboardQuery, Dashboard);
+    method!("access.list", Empty, AccessList);
+    method!("access.create", AccessCreate, ProfileView);
+    method!("access.update", AccessUpdate, ProfileView);
+    method!("access.revoke", AccessRevoke, ProfileView);
 }

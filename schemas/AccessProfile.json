@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AccessProfile",
+  "type": "object",
+  "properties": {
+    "created_at": {
+      "type": "string"
+    },
+    "enabled": {
+      "type": "boolean"
+    },
+    "id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "name": {
+      "type": "string"
+    },
+    "project_context": {
+      "type": "boolean"
+    },
+    "project_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "format": "uuid"
+      }
+    },
+    "revision": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "updated_at": {
+      "type": "string"
+    },
+    "write": {
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "name",
+    "project_ids",
+    "write",
+    "project_context",
+    "enabled",
+    "created_at",
+    "updated_at",
+    "revision"
+  ]
+}

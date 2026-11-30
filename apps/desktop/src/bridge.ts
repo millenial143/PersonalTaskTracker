@@ -1,5 +1,5 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import type { ApiError, ProjectsListResult, ProjectView, TasksListResult, TaskView } from '../../../packages/contracts';
+import type { AccessCreate, AccessList, AccessRevoke, AccessUpdate, ApiError, ProfileView, ProjectsListResult, ProjectView, TasksListResult, TaskView } from '../../../packages/contracts';
 
 export type { ApiError, ProjectView, TaskView } from '../../../packages/contracts';
 export const isDesktop = isTauri();
@@ -32,3 +32,10 @@ export function createTask(projectId: string, title: string, requestId: string):
 export function updateTask(view: TaskView, done: boolean, requestId: string): Promise<TaskView> {
   return request('tasks.update', { project_id: view.task.project_id, task_id: view.task.id, expected_etag: view.etag, patch: { status: done ? 'done' : 'todo' }, request_id: requestId });
 }
+
+export function listAgentProfiles(): Promise<AccessList> { return request('access.list', {}); }
+export function createAgentProfile(params: AccessCreate): Promise<ProfileView> { return request('access.create', params); }
+export function updateAgentProfile(params: AccessUpdate): Promise<ProfileView> { return request('access.update', params); }
+export function revokeAgentProfile(params: AccessRevoke): Promise<ProfileView> { return request('access.revoke', params); }
+export function agentConfiguration(profileId: string): Promise<string> { return invoke('agent_configuration', { profileId }); }
+export function testAgentService(): Promise<{ service_version: string }> { return invoke('agent_test_service'); }

@@ -1,5 +1,7 @@
-//! Local tracker service with authenticated IPC; P01 probe remains diagnostic only.
-//! The desktop and CLI use the same authenticated socket client. No UI file writes.
+mod access;
+pub mod mcp;
+// Local tracker service with authenticated IPC; P01 probe remains diagnostic only.
+// The desktop and CLI use the same authenticated socket client. No UI file writes.
 
 use chrono::{SecondsFormat, Utc};
 use clap::{Parser, Subcommand};
@@ -70,6 +72,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum CliCommand {
+    Mcp {
+        #[arg(long)]
+        profile: String,
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+    },
     Service {
         #[arg(long)]
         data_dir: PathBuf,
@@ -113,6 +121,13 @@ pub fn run_cli(mut args: Vec<OsString>) -> Result<(), String> {
         Err(error) => return Err(error.to_string()),
     };
     match cli.command {
+        CliCommand::Mcp { profile, data_dir } => {
+            let executable = std::env::var_os("APPIMAGE")
+                .map(PathBuf::from)
+                .unwrap_or(std::env::current_exe().map_err(display)?);
+            let data_dir = data_dir.map(Ok).unwrap_or_else(default_data_dir)?;
+            mcp::run(&executable, &data_dir, &profile)
+        }
         CliCommand::Service { data_dir } => serve(&data_dir),
         CliCommand::Status { data_dir } => print_status(get_status(&data_dir)?),
         CliCommand::WriteProbe { data_dir, text } => print_status(write_probe(&data_dir, &text)?),
@@ -475,10 +490,23 @@ fn handle_connection(mut stream: UnixStream, paths: &Paths, secret: &str) -> Res
     let mut reader = BufReader::new(stream.try_clone().map_err(display)?);
     let auth = read_message(&mut reader)?;
     let auth_id = auth.get("id").cloned().unwrap_or(Value::Null);
-    if !valid_request(&auth)
-        || auth["method"] != "session.open"
-        || auth["params"]["credential"].as_str() != Some(secret)
-    {
+    let supplied = auth["params"]["credential"].as_str().unwrap_or("");
+    let caller = if supplied == secret {
+        None
+    } else {
+        match access::authenticate(
+            paths,
+            auth["params"]["profile_id"].as_str().unwrap_or(""),
+            supplied,
+        ) {
+            Ok(profile) => Some(profile.id),
+            Err(_) => {
+                send_error(&mut stream, auth_id, -32001, "ACCESS_DENIED")?;
+                return Ok(false);
+            }
+        }
+    };
+    if !valid_request(&auth) || auth["method"] != "session.open" {
         send_error(&mut stream, auth_id, -32001, "ACCESS_DENIED")?;
         return Ok(false);
     }
@@ -494,16 +522,50 @@ fn handle_connection(mut stream: UnixStream, paths: &Paths, secret: &str) -> Res
         return Ok(false);
     }
     let method = request["method"].as_str().unwrap();
-    if method.starts_with("projects.") || method.starts_with("tasks.") {
-        let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
-        let result =
-            ltt_storage::Store::new(&paths.data).and_then(|store| store.request(method, params));
+    if caller.is_some()
+        || method.starts_with("projects.")
+        || method.starts_with("tasks.")
+        || method.starts_with("access.")
+        || method == "dashboard.get"
+    {
+        let mut params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+        let mut current_profile = None;
+        let result = (|| {
+            if let Some(id) = caller {
+                current_profile = Some(access::authorize(paths, id, method, &mut params)?);
+            }
+            if method.starts_with("access.") {
+                return access::owner_request(paths, method, params);
+            }
+            ltt_storage::Store::new(&paths.data).and_then(|store| {
+                store
+                    .for_caller(
+                        &caller
+                            .map(|id| id.to_string())
+                            .unwrap_or_else(|| "owner".into()),
+                    )
+                    .request(method, params)
+            })
+        })();
+        if let Some(id) = caller {
+            access::audit(paths, id, result.as_ref().err());
+        }
         match result {
-            Ok(value) => send_result(&mut stream, id, value)?,
-            Err(error) => send_message(
-                &mut stream,
-                &json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":error.message,"data":error}}),
-            )?,
+            Ok(mut value) => {
+                if let Some(p) = &current_profile {
+                    access::redact(&mut value, p);
+                }
+                send_result(&mut stream, id, value)?;
+            }
+            Err(mut error) => {
+                if caller.is_some() {
+                    access::redact_error(&mut error, current_profile.as_ref());
+                }
+                send_message(
+                    &mut stream,
+                    &json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":error.message,"data":error}}),
+                )?;
+            }
         }
         return Ok(false);
     }
@@ -596,9 +658,32 @@ fn rpc(paths: &Paths, method: &str, params: Value) -> Result<Value, String> {
     rpc_typed(paths, method, params).map_err(display)
 }
 fn rpc_typed(paths: &Paths, method: &str, params: Value) -> Result<Value, ApiError> {
-    let transport = |e: String| ApiError::new(ErrorCode::StorageUnavailable, e);
+    let secret =
+        token(paths, false).map_err(|e| ApiError::new(ErrorCode::StorageUnavailable, e))?;
+    rpc_with_credential(paths, method, params, &secret, None)
+}
+fn rpc_with_credential(
+    paths: &Paths,
+    method: &str,
+    params: Value,
+    secret: &str,
+    profile_id: Option<&str>,
+) -> Result<Value, ApiError> {
+    let transport = |e: String| {
+        if e == "ACCESS_DENIED" {
+            access::denied()
+        } else {
+            ApiError::new(
+                ErrorCode::StorageUnavailable,
+                if profile_id.is_some() {
+                    "Локальная служба недоступна".into()
+                } else {
+                    e
+                },
+            )
+        }
+    };
     (|| -> Result<Value, String> {
-        let secret = token(paths, false)?;
         let mut stream =
             UnixStream::connect(&paths.socket).map_err(|e| format!("Служба недоступна: {e}"))?;
         if peer_uid(&stream)? != uid() {
@@ -611,7 +696,7 @@ fn rpc_typed(paths: &Paths, method: &str, params: Value) -> Result<Value, ApiErr
         let mut reader = BufReader::new(stream.try_clone().map_err(display)?);
         send_message(
             &mut stream,
-            &json!({"jsonrpc":"2.0","id":1,"method":"session.open","params":{"credential":secret}}),
+            &json!({"jsonrpc":"2.0","id":1,"method":"session.open","params":{"credential":secret,"profile_id":profile_id}}),
         )?;
         let opened = response_result(read_message(&mut reader)?, 1)?;
         if opened["api_version"] != API_VERSION
@@ -647,6 +732,86 @@ fn rpc_typed(paths: &Paths, method: &str, params: Value) -> Result<Value, ApiErr
         }
         response_result(response, 2).map_err(|e| ApiError::new(ErrorCode::IoError, e))
     })
+}
+
+pub fn default_data_dir() -> Result<PathBuf, String> {
+    if let Some(path) = std::env::var_os("LTT_DATA_DIR") {
+        let path = PathBuf::from(path);
+        if !path.is_absolute() {
+            return Err("LTT_DATA_DIR должен быть абсолютным".into());
+        }
+        return Ok(path);
+    }
+    let root = match std::env::var_os("XDG_DATA_HOME") {
+        Some(path) if !path.is_empty() => PathBuf::from(path),
+        _ => PathBuf::from(std::env::var_os("HOME").ok_or("HOME не задан")?).join(".local/share"),
+    };
+    if !root.is_absolute() {
+        return Err("Каталог данных должен быть абсолютным".into());
+    }
+    Ok(root.join("ltt-stage2"))
+}
+pub fn profile_request(
+    data_dir: &Path,
+    profile_id: &str,
+    method: &str,
+    params: Value,
+) -> Result<Value, ApiError> {
+    let paths = Paths::new(data_dir, false).map_err(|_| {
+        ApiError::new(
+            ErrorCode::StorageUnavailable,
+            "Локальное хранилище недоступно",
+        )
+    })?;
+    let credential = access::credential(&paths, profile_id)?;
+    rpc_with_credential(&paths, method, params, &credential, Some(profile_id))
+}
+pub fn ensure_profile_service(
+    executable: &Path,
+    data_dir: &Path,
+    profile_id: &str,
+) -> Result<(), String> {
+    let paths = Paths::new(data_dir, false)?;
+    access::credential(&paths, profile_id).map_err(display)?;
+    match UnixStream::connect(&paths.socket) {
+        Ok(stream) => {
+            drop(stream);
+            profile_request(data_dir, profile_id, "projects.list", json!({})).map_err(display)?;
+            return Ok(());
+        }
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ECONNREFUSED)) => (),
+        Err(e) => return Err(display(e)),
+    }
+    let p = access::profile(&paths, uuid::Uuid::parse_str(profile_id).map_err(display)?)
+        .map_err(display)?;
+    if !p.enabled {
+        return Err("ACCESS_DENIED".into());
+    }
+    let log = safe_open(&paths.data.join("service.log"), true, true)?;
+    let mut child = Command::new(executable)
+        .arg("--ltt-cli")
+        .arg("service")
+        .arg("--data-dir")
+        .arg(data_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(log))
+        .spawn()
+        .map_err(display)?;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(10) {
+        if profile_request(data_dir, profile_id, "projects.list", json!({})).is_ok() {
+            thread::spawn(move || {
+                let _ = child.wait();
+            });
+            return Ok(());
+        }
+        let _ = child.try_wait();
+        thread::sleep(Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    Err("Служба недоступна или профиль отключён".into())
 }
 
 fn response_result(value: Value, id: u64) -> Result<Value, String> {

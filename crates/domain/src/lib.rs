@@ -228,7 +228,7 @@ pub struct ProjectView {
 #[schemars(transform = require_fields)]
 pub struct ProjectsList {
     pub projects: Vec<ProjectView>,
-    pub personal_project_id: Uuid,
+    pub personal_project_id: Option<Uuid>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -272,7 +272,23 @@ pub struct GetTask {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListTasks {
-    pub project_id: Uuid,
+    pub project_id: Option<Uuid>,
+    #[serde(default)]
+    pub project_ids: Vec<Uuid>,
+    #[serde(default)]
+    pub statuses: Vec<TaskStatus>,
+    #[serde(default)]
+    pub priorities: Vec<Priority>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub query: Option<String>,
+    pub planned_from: Option<String>,
+    pub planned_to: Option<String>,
+    pub due_from: Option<String>,
+    pub due_to: Option<String>,
+    pub has_dates: Option<bool>,
+    #[serde(default)]
+    pub include_deleted: bool,
     pub cursor: Option<String>,
     pub limit: Option<usize>,
     #[serde(default)]
@@ -307,6 +323,30 @@ pub struct TaskPatch {
     pub title: Option<String>,
     #[serde(default, deserialize_with = "nonnull")]
     pub status: Option<TaskStatus>,
+    #[serde(default, deserialize_with = "nonnull")]
+    pub description: Option<String>,
+    #[serde(default, deserialize_with = "nonnull")]
+    pub priority: Option<Priority>,
+    #[serde(
+        default,
+        deserialize_with = "nullable_patch",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub planned_on: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "nullable_patch",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub due: Option<Option<Due>>,
+    #[serde(default, deserialize_with = "nonnull")]
+    pub tags: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "nonnull")]
+    pub checklist: Option<Vec<ChecklistItem>>,
+    #[serde(default, deserialize_with = "nonnull")]
+    pub file_links: Option<Vec<FileLink>>,
+    #[serde(default, deserialize_with = "nonnull")]
+    pub extensions: Option<Map<String, Value>>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -318,6 +358,11 @@ pub struct UpdateTask {
     pub patch: TaskPatch,
 }
 
+fn nullable_patch<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> std::result::Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(d).map(Some)
+}
 fn nonnull<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
 ) -> std::result::Result<Option<T>, D::Error> {
@@ -325,7 +370,13 @@ fn nonnull<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 }
 fn nonnull_patch(schema: &mut schemars::Schema) {
     if let Some(props) = schema.get_mut("properties").and_then(Value::as_object_mut) {
-        for prop in props.values_mut() {
+        for (name, prop) in props.iter_mut() {
+            if name == "due" || name == "planned_on" {
+                continue;
+            }
+            if prop.get("default").is_some_and(Value::is_null) {
+                prop.as_object_mut().unwrap().remove("default");
+            }
             if let Some(types) = prop.get_mut("type").and_then(Value::as_array_mut) {
                 types.retain(|v| v != "null");
             }
@@ -586,6 +637,43 @@ impl Task {
         Ok(())
     }
     pub fn apply(&mut self, patch: TaskPatch) -> Result<()> {
+        let changed = serde_json::to_value(&patch)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(k, v)| !v.is_null() || *k == "due" || *k == "planned_on")
+            .map(|(k, _)| k.clone())
+            .collect::<Vec<_>>();
+        if let Some(source) = &mut self.source {
+            source
+                .managed_fields
+                .retain(|field| !changed.contains(field));
+        }
+        if let Some(description) = patch.description {
+            self.description = description;
+        }
+        if let Some(priority) = patch.priority {
+            self.priority = priority;
+        }
+        if let Some(planned_on) = patch.planned_on {
+            self.planned_on = planned_on;
+        }
+        if let Some(due) = patch.due {
+            self.due = due;
+        }
+        if let Some(tags) = patch.tags {
+            self.tags = tags.into_iter().map(|s| s.trim().to_owned()).collect();
+        }
+        if let Some(checklist) = patch.checklist {
+            self.checklist = checklist;
+        }
+        if let Some(file_links) = patch.file_links {
+            self.file_links = file_links;
+        }
+        if let Some(extensions) = patch.extensions {
+            self.extensions = extensions;
+        }
         if let Some(title) = patch.title {
             self.title = title.trim().into();
         }
@@ -726,4 +814,116 @@ mod tests {
                 .any(|v| v["type"] == "null")
         );
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MutateTask {
+    pub request_id: Uuid,
+    pub project_id: Uuid,
+    pub task_id: Uuid,
+    pub expected_etag: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CopyTask {
+    pub request_id: Uuid,
+    pub project_id: Uuid,
+    pub task_id: Uuid,
+    pub expected_etag: String,
+    pub target_project_id: Uuid,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DashboardQuery {
+    #[serde(default = "today_view")]
+    pub view: String,
+    pub date: Option<String>,
+    #[serde(default = "utc_zone")]
+    pub timezone: String,
+    #[serde(default)]
+    pub project_ids: Vec<Uuid>,
+    pub filters: Option<ListTasks>,
+    pub cursor: Option<String>,
+    pub limit: Option<usize>,
+}
+fn today_view() -> String {
+    "today".into()
+}
+fn utc_zone() -> String {
+    String::new()
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DashboardSection {
+    pub key: String,
+    pub tasks: Vec<TaskView>,
+    pub count: usize,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Dashboard {
+    pub sections: Vec<DashboardSection>,
+    pub total: usize,
+    pub partial: bool,
+    pub diagnostics: Vec<Diagnostic>,
+    pub next_cursor: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AccessProfile {
+    pub id: Uuid,
+    pub name: String,
+    pub project_ids: Vec<Uuid>,
+    pub write: bool,
+    pub project_context: bool,
+    pub enabled: bool,
+    pub created_at: String,
+    pub updated_at: String,
+    pub revision: u64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = require_fields)]
+pub struct ProfileView {
+    pub profile: AccessProfile,
+    pub etag: String,
+    pub last_used_at: Option<String>,
+    pub last_error: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AccessList {
+    pub profiles: Vec<ProfileView>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AccessCreate {
+    pub request_id: Uuid,
+    pub name: String,
+    #[serde(default)]
+    pub project_ids: Vec<Uuid>,
+    #[serde(default)]
+    pub write: bool,
+    #[serde(default)]
+    pub project_context: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AccessUpdate {
+    pub request_id: Uuid,
+    pub profile_id: Uuid,
+    pub expected_etag: String,
+    pub name: String,
+    pub project_ids: Vec<Uuid>,
+    pub write: bool,
+    pub project_context: bool,
+    pub enabled: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AccessRevoke {
+    pub request_id: Uuid,
+    pub profile_id: Uuid,
+    pub expected_etag: String,
 }

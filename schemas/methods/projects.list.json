@@ -221,7 +221,10 @@
     "properties": {
       "personal_project_id": {
         "format": "uuid",
-        "type": "string"
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "projects": {
         "items": {

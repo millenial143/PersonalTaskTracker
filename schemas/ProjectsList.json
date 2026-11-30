@@ -4,7 +4,10 @@
   "type": "object",
   "properties": {
     "personal_project_id": {
-      "type": "string",
+      "type": [
+        "string",
+        "null"
+      ],
       "format": "uuid"
     },
     "projects": {

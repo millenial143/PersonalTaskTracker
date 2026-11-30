@@ -3,11 +3,12 @@ import type { FormEvent } from 'react';
 import { QueryClient, QueryClientProvider, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Collapsible from '@radix-ui/react-collapsible';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Check, ChevronDown, Folder, FolderPlus, Home, Plus, RefreshCw, X } from 'lucide-react';
+import { Check, ChevronDown, Folder, FolderPlus, Home, Plus, RefreshCw, Settings, X } from 'lucide-react';
 import { bootstrap, chooseProjectFolder, connectProject, createTask, isDesktop, listTasks, normalizeError, updateTask } from './bridge';
 import type { ApiError, ProjectView, TaskView } from './bridge';
 import type { ProjectsListResult } from '../../../packages/contracts';
 import styles from './App.module.css';
+import { AgentSettingsDialog } from './AgentSettings';
 
 export function createQueryClient() {
   return new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: true }, mutations: { retry: false } } });
@@ -33,6 +34,7 @@ export function Tracker() {
   const [notice, setNotice] = useState('');
   const [completedOpen, setCompletedOpen] = useState(false);
   const [connectOpen, setConnectOpen] = useState(false);
+  const [agentOpen, setAgentOpen] = useState(false);
   const titleRef = useRef<HTMLInputElement>(null);
   const createAttempts = useRef(new Map<string, string>());
   const updateAttempts = useRef(new Map<string, string>());
@@ -50,7 +52,14 @@ export function Tracker() {
     initialPageParam: undefined as string | undefined,
     getNextPageParam: result => result.next_cursor ?? undefined,
     enabled: isDesktop && Boolean(projectId),
+    refetchInterval: 2000,
+    refetchIntervalInBackground: false,
   });
+  useEffect(() => {
+    if (tasks.error && normalizeError(tasks.error).code === 'CURSOR_EXPIRED') {
+      void queryClient.resetQueries({ queryKey: ['tasks', projectId], exact: true });
+    }
+  }, [tasks.error, projectId, queryClient]);
   const views = tasks.data?.pages.flatMap(page => page.tasks) ?? [];
   const active = views.filter(view => !['done', 'canceled'].includes(view.task.status));
   const completed = views.filter(view => ['done', 'canceled'].includes(view.task.status));
@@ -136,6 +145,7 @@ export function Tracker() {
         </button>)}
       </nav>
       <button id="connect-project-button" type="button" className={styles.connectButton} disabled={writing || projects.isPending} onClick={() => setConnectOpen(true)}><FolderPlus size={17} />Подключить проект</button>
+      <button type="button" className={styles.connectButton} disabled={writing} onClick={() => setAgentOpen(true)}><Settings size={17} />Настройки агента</button>
       <div className={styles.sidebarFooter}><span className={styles.localDot} />На вашем устройстве</div>
     </aside>
     <main className={styles.main}>
@@ -171,6 +181,7 @@ export function Tracker() {
         <footer className={styles.projectFooter}><Folder size={14} /><span title={selected.canonical_path}>{selected.canonical_path}</span><span className={styles.shortcut}>Ctrl + N — новая задача</span></footer>
       </>}
     </main>
+    <AgentSettingsDialog open={agentOpen} onOpenChange={setAgentOpen} projects={projects.data?.projects ?? []} />
     <ConnectProjectDialog open={connectOpen} onOpenChange={setConnectOpen} onConnected={project => {
       queryClient.setQueryData<ProjectsListResult>(['projects'], previous => previous ? { ...previous, projects: [...previous.projects.filter(item => item.project_id !== project.project_id), project] } : undefined);
       selectProject(project.project_id);

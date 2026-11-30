@@ -1,4 +1,6 @@
-//! P02 local file store. Fresh reads; no claim of P05 backup/recovery support.
+mod queries;
+use queries::compare_tasks;
+// Local file store. Fresh reads; full backup/recovery remains P05.
 use ltt_domain::*;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -249,6 +251,91 @@ fn read_project(root: &Path) -> Result<(Project, String)> {
     p.validate()?;
     Ok((p, e))
 }
+
+// Some filesystems (including ntfs-3g/FUSE) cannot rename directories with
+// RENAME_NOREPLACE. Reserve the destination with exclusive mkdir instead of
+// using a racy exists-check followed by ordinary rename.
+struct ProjectReservation {
+    root: PathBuf,
+    owned: Vec<(PathBuf, fs::Metadata)>,
+    committed: bool,
+}
+impl ProjectReservation {
+    fn new(root: &Path) -> Result<Self> {
+        fs::DirBuilder::new().mode(0o700).create(root).map_err(io)?;
+        let metadata = fs::symlink_metadata(root).map_err(io)?;
+        Ok(Self {
+            root: root.to_owned(),
+            owned: vec![(root.to_owned(), metadata)],
+            committed: false,
+        })
+    }
+    fn mkdir(&mut self, name: &str) -> Result<()> {
+        let path = self.root.join(name);
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .map_err(io)?;
+        self.owned
+            .push((path.clone(), fs::symlink_metadata(&path).map_err(io)?));
+        Ok(())
+    }
+    fn publish(&mut self, source: &Path, name: &str) -> Result<()> {
+        let path = self.root.join(name);
+        let metadata = fs::symlink_metadata(source).map_err(io)?;
+        // link fails when the destination exists, including a symlink. Both
+        // locations are inside the project, so this stays on one filesystem.
+        fs::hard_link(source, &path).map_err(io)?;
+        self.owned.push((path, metadata));
+        // The store rejects hardlinked files. Removing the staging link makes
+        // the published file readable; concurrent readers fail safely until then.
+        fs::remove_file(source).map_err(io)
+    }
+}
+fn same_file(path: &Path, expected: &fs::Metadata) -> bool {
+    fs::symlink_metadata(path)
+        .is_ok_and(|actual| actual.dev() == expected.dev() && actual.ino() == expected.ino())
+}
+impl Drop for ProjectReservation {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        for (path, metadata) in self.owned.iter().rev() {
+            if !same_file(&self.root, &self.owned[0].1) {
+                break;
+            }
+            if same_file(path, metadata) {
+                // Never recursively remove a reservation: another writer may
+                // have added files. Leave unknown entries for manual recovery.
+                if metadata.is_dir() {
+                    let _ = fs::remove_dir(path);
+                } else {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+    }
+}
+fn publish_project_fallback(staging: &Path, target: &Path) -> Result<()> {
+    let mut reservation = ProjectReservation::new(target)?;
+    reservation.mkdir("tasks")?;
+    reservation.mkdir(".runtime")?;
+    reservation.publish(&staging.join(".gitignore"), ".gitignore")?;
+    // Publish a valid manifest only after the other required entries exist.
+    reservation.publish(&staging.join("project.json"), "project.json")?;
+    // Persist removal of the staging links too: resurrecting either link after
+    // a crash would violate the store's single-link file invariant.
+    File::open(staging).map_err(io)?.sync_all().map_err(io)?;
+    File::open(target).map_err(io)?.sync_all().map_err(io)?;
+    File::open(target.parent().unwrap())
+        .map_err(io)?
+        .sync_all()
+        .map_err(io)?;
+    reservation.committed = true;
+    Ok(())
+}
+
 fn make_project(root: &Path, name: String) -> Result<Project> {
     let target = root.join(".tasks");
     if fs::symlink_metadata(&target).is_ok() {
@@ -278,7 +365,13 @@ fn make_project(root: &Path, name: String) -> Result<Project> {
             )
         } != 0
         {
-            return Err(io(std::io::Error::last_os_error()));
+            let error = std::io::Error::last_os_error();
+            match error.raw_os_error() {
+                Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP) => {
+                    publish_project_fallback(&staging, &target)?;
+                }
+                _ => return Err(io(error)),
+            }
         }
         File::open(root).map_err(io)?.sync_all().map_err(io)?;
         Ok(project)
@@ -308,13 +401,19 @@ enum Target {
 }
 pub struct Store {
     root: PathBuf,
+    caller: String,
 }
 impl Store {
     pub fn new(root: &Path) -> Result<Self> {
         directory(root)?;
         Ok(Self {
             root: root.canonicalize().map_err(io)?,
+            caller: "owner".into(),
         })
+    }
+    pub fn for_caller(mut self, caller: &str) -> Self {
+        self.caller = caller.into();
+        self
     }
     fn registry(&self) -> Result<(Registry, String)> {
         let (r, e): (Registry, String) = load(&self.root.join("registry.json"))?;
@@ -509,7 +608,7 @@ impl Store {
         mkdir(&journal)?;
         let receipt_path = journal.join(format!(
             "{}.json",
-            hash(format!("owner:{method}:{request_id}").as_bytes())
+            hash(format!("{}:{method}:{request_id}", self.caller).as_bytes())
         ));
         let (mut receipt, prior) = if receipt_path.try_exists().map_err(io)? {
             let (r, e): (Receipt, String) = load(&receipt_path)?;
@@ -597,7 +696,7 @@ impl Store {
                             .iter()
                             .map(|e| self.project_view(e))
                             .collect(),
-                        personal_project_id: registry.personal_project_id
+                        personal_project_id: Some(registry.personal_project_id)
                     }))
                 }
                 "projects.get" => {
@@ -612,6 +711,10 @@ impl Store {
                 "tasks.list" => self.list(decode(params)?),
                 "tasks.create" => self.create(decode(params)?),
                 "tasks.update" => self.update(decode(params)?),
+                "tasks.delete" => self.mutate(decode(params)?, true),
+                "tasks.restore" => self.mutate(decode(params)?, false),
+                "tasks.copy" => self.copy_task(decode(params)?),
+                "dashboard.get" => self.dashboard(decode(params)?),
                 _ => Err(ApiError::new(
                     ErrorCode::ValidationError,
                     "Метод не реализован на этапе P02",
@@ -626,7 +729,7 @@ impl Store {
     fn preflight(&self, method: &str, request_id: Uuid, payload: &Value) -> Result<()> {
         let p = self.root.join("journal").join(format!(
             "{}.json",
-            hash(format!("owner:{method}:{request_id}").as_bytes())
+            hash(format!("{}:{method}:{request_id}", self.caller).as_bytes())
         ));
         if p.try_exists().map_err(io)? {
             let (r, _): (Receipt, String) = load(&p)?;
@@ -800,7 +903,14 @@ impl Store {
                 return Err(e);
             }
             let mut task = current.task;
+            if task.deleted_at.is_some() {
+                return Err(ApiError::new(ErrorCode::ReadOnly, "Задача в корзине"));
+            }
+            let links_changed = input.patch.file_links.is_some();
             task.apply(input.patch)?;
+            if links_changed {
+                self.validate_links(&task)?;
+            }
             let data = bytes(&task)?;
             let result = TaskView {
                 task,
@@ -820,8 +930,11 @@ impl Store {
             ))
         })
     }
-    fn list(&self, input: ListTasks) -> Result<Value> {
-        let (_, _, dir) = self.checked_project(input.project_id)?;
+    fn list_page(&self, input: ListTasks) -> Result<Value> {
+        let project_id = input
+            .project_id
+            .ok_or_else(|| ApiError::field("project_id", "Укажите проект"))?;
+        let (_, _, dir) = self.checked_project(project_id)?;
         let limit = input.limit.unwrap_or(100);
         if !(1..=500).contains(&limit) {
             return Err(ApiError::field("limit", "Допустимый limit: 1..500"));
@@ -856,12 +969,12 @@ impl Store {
                 if path.file_name().unwrap().to_str() != Some(&format!("{id}.json")) {
                     return Err(ApiError::field("filename", "Неканоническое имя UUID файла"));
                 }
-                self.task_at(&dir, id, input.project_id)
+                self.task_at(&dir, id, project_id)
             })();
             match result {
                 Ok(task) => {
                     generation.extend_from_slice(task.etag.as_bytes());
-                    if task.task.deleted_at.is_none()
+                    if (input.include_deleted || task.task.deleted_at.is_none())
                         && (input.include_done
                             || !matches!(task.task.status, TaskStatus::Done | TaskStatus::Canceled))
                     {
@@ -875,49 +988,7 @@ impl Store {
                 }),
             }
         }
-        tasks.sort_by(|a, b| {
-            fn status(s: TaskStatus) -> u8 {
-                match s {
-                    TaskStatus::Doing => 0,
-                    TaskStatus::Todo => 1,
-                    TaskStatus::Waiting => 2,
-                    TaskStatus::Done => 3,
-                    TaskStatus::Canceled => 4,
-                }
-            }
-            fn priority(p: Priority) -> u8 {
-                match p {
-                    Priority::High => 0,
-                    Priority::Medium => 1,
-                    Priority::Low => 2,
-                    Priority::None => 3,
-                }
-            }
-            fn due(t: &Task) -> Option<&str> {
-                t.due.as_ref().map(|d| match d {
-                    Due::Date { date } => date.as_str(),
-                    Due::Datetime { at, .. } => at.as_str(),
-                })
-            }
-            fn nullable(a: Option<&str>, b: Option<&str>) -> std::cmp::Ordering {
-                match (a, b) {
-                    (Some(a), Some(b)) => a.cmp(b),
-                    (Some(_), None) => std::cmp::Ordering::Less,
-                    (None, Some(_)) => std::cmp::Ordering::Greater,
-                    _ => std::cmp::Ordering::Equal,
-                }
-            }
-            status(a.task.status)
-                .cmp(&status(b.task.status))
-                .then(nullable(due(&a.task), due(&b.task)))
-                .then(priority(a.task.priority).cmp(&priority(b.task.priority)))
-                .then(nullable(
-                    a.task.planned_on.as_deref(),
-                    b.task.planned_on.as_deref(),
-                ))
-                .then(a.task.created_at.cmp(&b.task.created_at))
-                .then(a.task.id.cmp(&b.task.id))
-        });
+        tasks.sort_by(compare_tasks);
         if diagnostics.len() > 200 {
             let count = diagnostics.len() - 200;
             diagnostics.truncate(200);
@@ -930,7 +1001,11 @@ impl Store {
             });
         }
         generation.extend_from_slice(
-            format!("{}:{}:{limit}", input.project_id, input.include_done).as_bytes(),
+            format!(
+                "{project_id}:{}:{}:{limit}",
+                input.include_done, input.include_deleted
+            )
+            .as_bytes(),
         );
         let generation = hash(&generation);
         let offset = if let Some(cursor) = input.cursor {
@@ -999,6 +1074,108 @@ mod tests {
     }
     fn code(e: ApiError) -> Value {
         json!(e.code)
+    }
+    #[test]
+    fn fallback_publishes_readable_single_link_project() {
+        let source = tempfile::tempdir().unwrap();
+        let project = make_project(source.path(), "Fallback".into()).unwrap();
+        let destination = tempfile::tempdir().unwrap();
+        publish_project_fallback(
+            &source.path().join(".tasks"),
+            &destination.path().join(".tasks"),
+        )
+        .unwrap();
+        let (actual, _) = read_project(destination.path()).unwrap();
+        assert_eq!(actual.id, project.id);
+        assert_eq!(
+            fs::metadata(destination.path().join(".tasks/project.json"))
+                .unwrap()
+                .nlink(),
+            1
+        );
+        assert!(!source.path().join(".tasks/project.json").exists());
+    }
+    #[test]
+    fn fallback_never_replaces_existing_empty_directory_or_symlink() {
+        let source = tempfile::tempdir().unwrap();
+        make_project(source.path(), "Source".into()).unwrap();
+        let destination = tempfile::tempdir().unwrap();
+        let target = destination.path().join(".tasks");
+        fs::create_dir(&target).unwrap();
+        let metadata = fs::symlink_metadata(&target).unwrap();
+        assert!(publish_project_fallback(&source.path().join(".tasks"), &target).is_err());
+        assert!(same_file(&target, &metadata));
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+        fs::remove_dir(&target).unwrap();
+        let foreign = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(foreign.path(), &target).unwrap();
+        assert!(publish_project_fallback(&source.path().join(".tasks"), &target).is_err());
+        assert!(fs::symlink_metadata(&target).unwrap().is_symlink());
+        assert_eq!(fs::read_dir(foreign.path()).unwrap().count(), 0);
+        assert!(read_project(source.path()).is_ok());
+    }
+    #[test]
+    fn fallback_concurrent_initializers_publish_exactly_one_project() {
+        let destination = tempfile::tempdir().unwrap();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let jobs: Vec<_> = (0..2)
+            .map(|i| {
+                let target = destination.path().join(".tasks");
+                let barrier = barrier.clone();
+                thread::spawn(move || {
+                    let source = tempfile::tempdir().unwrap();
+                    let project = make_project(source.path(), format!("Source {i}")).unwrap();
+                    barrier.wait();
+                    publish_project_fallback(&source.path().join(".tasks"), &target)
+                        .map(|_| project.id)
+                })
+            })
+            .collect();
+        let winners: Vec<_> = jobs
+            .into_iter()
+            .filter_map(|job| job.join().unwrap().ok())
+            .collect();
+        assert_eq!(winners.len(), 1);
+        assert_eq!(read_project(destination.path()).unwrap().0.id, winners[0]);
+    }
+    #[test]
+    fn fallback_cleanup_keeps_foreign_files_and_replaced_reservation() {
+        let source = tempfile::tempdir().unwrap();
+        fs::write(source.path().join("manifest"), b"ours").unwrap();
+        let destination = tempfile::tempdir().unwrap();
+        let target = destination.path().join(".tasks");
+        {
+            let mut reservation = ProjectReservation::new(&target).unwrap();
+            reservation.mkdir("tasks").unwrap();
+            fs::write(target.join("tasks/foreign"), b"keep nested").unwrap();
+            fs::write(target.join("project.json"), b"keep manifest").unwrap();
+            assert!(
+                reservation
+                    .publish(&source.path().join("manifest"), "project.json")
+                    .is_err()
+            );
+        }
+        assert_eq!(
+            fs::read(target.join("project.json")).unwrap(),
+            b"keep manifest"
+        );
+        assert_eq!(
+            fs::read(target.join("tasks/foreign")).unwrap(),
+            b"keep nested"
+        );
+        let other = destination.path().join("other");
+        {
+            let mut reservation = ProjectReservation::new(&other).unwrap();
+            reservation.mkdir("tasks").unwrap();
+            fs::rename(&other, destination.path().join("moved")).unwrap();
+            fs::create_dir(&other).unwrap();
+            fs::write(other.join("foreign"), b"keep replacement").unwrap();
+        }
+        assert_eq!(
+            fs::read(other.join("foreign")).unwrap(),
+            b"keep replacement"
+        );
+        assert!(destination.path().join("moved/tasks").is_dir());
     }
     #[test]
     fn personal_create_complete_restart_and_preserve_extensions() {

@@ -137,4 +137,28 @@ describe('P02 task interface', () => {
     expect(screen.getByText('/tmp/Личное/.tasks/tasks/broken.json')).toBeVisible();
     expect(screen.getByText('Повреждён JSON')).toBeVisible();
   });
+  it('refreshes agent changes while keeping the local task draft', async () => {
+    const user = userEvent.setup(); mount(); await ready();
+    const input = screen.getByRole('textbox', { name: 'Название задачи' });
+    await user.type(input, 'Мой несохранённый черновик');
+    taskViews = [task('Добавлено агентом')];
+    await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Завершить: Добавлено агентом' })).toBeVisible(), { timeout: 3500 });
+    expect(input).toHaveValue('Мой несохранённый черновик');
+  });
+
+  it('restarts an expired pagination cursor without discarding the task draft', async () => {
+    const first = task('Первая страница');
+    api.listTasks.mockResolvedValueOnce({ tasks: [first], diagnostics: [], next_cursor: 'old-cursor' });
+    api.listTasks.mockRejectedValueOnce(apiError('CURSOR_EXPIRED', 'Список изменён агентом'));
+    taskViews = [task('Актуальный список')];
+    const user = userEvent.setup(); mount(); await ready();
+    const input = screen.getByRole('textbox', { name: 'Название задачи' });
+    await user.type(input, 'Черновик');
+    await user.click(await screen.findByRole('button', { name: 'Загрузить ещё задачи' }));
+    await screen.findByRole('checkbox', { name: 'Завершить: Актуальный список' });
+    expect(input).toHaveValue('Черновик');
+    expect(api.listTasks.mock.calls[1][1]).toBe('old-cursor');
+    expect(api.listTasks.mock.calls[2][1]).toBeUndefined();
+  });
+
 });

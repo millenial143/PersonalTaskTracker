@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AccessRevoke",
+  "type": "object",
+  "properties": {
+    "expected_etag": {
+      "type": "string"
+    },
+    "profile_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "request_id": {
+      "type": "string",
+      "format": "uuid"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "request_id",
+    "profile_id",
+    "expected_etag"
+  ]
+}

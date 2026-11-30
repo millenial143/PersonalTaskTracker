@@ -61,6 +61,27 @@
   },
   "method": "tasks.list",
   "params": {
+    "$defs": {
+      "Priority": {
+        "enum": [
+          "none",
+          "low",
+          "medium",
+          "high"
+        ],
+        "type": "string"
+      },
+      "TaskStatus": {
+        "enum": [
+          "todo",
+          "doing",
+          "waiting",
+          "done",
+          "canceled"
+        ],
+        "type": "string"
+      }
+    },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": false,
     "properties": {
@@ -69,6 +90,28 @@
           "string",
           "null"
         ]
+      },
+      "due_from": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "due_to": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "has_dates": {
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
+      "include_deleted": {
+        "default": false,
+        "type": "boolean"
       },
       "include_done": {
         "default": false,
@@ -82,14 +125,61 @@
           "null"
         ]
       },
+      "planned_from": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "planned_to": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "priorities": {
+        "default": [],
+        "items": {
+          "$ref": "#/$defs/Priority"
+        },
+        "type": "array"
+      },
       "project_id": {
         "format": "uuid",
-        "type": "string"
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "project_ids": {
+        "default": [],
+        "items": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "query": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "statuses": {
+        "default": [],
+        "items": {
+          "$ref": "#/$defs/TaskStatus"
+        },
+        "type": "array"
+      },
+      "tags": {
+        "default": [],
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
       }
     },
-    "required": [
-      "project_id"
-    ],
     "title": "ListTasks",
     "type": "object"
   },
