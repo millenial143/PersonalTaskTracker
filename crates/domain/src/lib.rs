@@ -1006,6 +1006,8 @@ pub struct AccessProfile {
     pub id: Uuid,
     pub name: String,
     pub project_ids: Vec<Uuid>,
+    #[serde(default)]
+    pub auto_add_projects: bool,
     pub write: bool,
     pub project_context: bool,
     pub enabled: bool,
@@ -1035,6 +1037,8 @@ pub struct AccessCreate {
     #[serde(default)]
     pub project_ids: Vec<Uuid>,
     #[serde(default)]
+    pub auto_add_projects: bool,
+    #[serde(default)]
     pub write: bool,
     #[serde(default)]
     pub project_context: bool,
@@ -1047,6 +1051,8 @@ pub struct AccessUpdate {
     pub expected_etag: String,
     pub name: String,
     pub project_ids: Vec<Uuid>,
+    #[serde(default)]
+    pub auto_add_projects: bool,
     pub write: bool,
     pub project_context: bool,
     pub enabled: bool,

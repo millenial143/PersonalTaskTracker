@@ -14,7 +14,7 @@ const profileId = '4b23938f-4e60-4edb-b707-648235bb08ba';
 const date = '2026-11-29T12:00:00Z';
 const config = JSON.stringify({ mcpServers: { 'local-task-tracker': { command: '/home/user/Приложения/Local Task Tracker.AppImage', args: ['--ltt-cli', 'mcp', '--profile', profileId, '--data-dir', '/home/user/Данные трекера'] } } }, null, 2);
 function project(id: string, name: string): ProjectView { return { project_id: id, name, canonical_path: '/tmp/project', availability: 'available', etag: 'project', diagnostics: [], project: null }; }
-function profile(): ProfileView { return { profile: { id: profileId, name: 'Помощник', project_ids: [projectId], write: false, project_context: false, enabled: true, created_at: date, updated_at: date, revision: 1 }, etag: 'profile-one', last_used_at: null, last_error: null }; }
+function profile(): ProfileView { return { profile: { id: profileId, name: 'Помощник', project_ids: [projectId], auto_add_projects: false, write: false, project_context: false, enabled: true, created_at: date, updated_at: date, revision: 1 }, etag: 'profile-one', last_used_at: null, last_error: null }; }
 let views: ProfileView[];
 function mount(projects = [project(personalId, 'Личное'), project(projectId, 'PaintIt')]) {
   const client = createQueryClient();
@@ -25,8 +25,8 @@ function mount(projects = [project(personalId, 'Личное'), project(projectI
 beforeEach(() => {
   vi.resetAllMocks(); views = [];
   api.listAgentProfiles.mockImplementation(async () => ({ profiles: structuredClone(views) }));
-  api.createAgentProfile.mockImplementation(async (input: AccessCreate) => { const result = profile(); result.profile = { ...result.profile, name: input.name, project_ids: input.project_ids ?? [], write: input.write ?? false, project_context: input.project_context ?? false }; views.push(result); return structuredClone(result); });
-  api.updateAgentProfile.mockImplementation(async (input: AccessUpdate) => { const result = { ...views[0], etag: 'profile-two', profile: { ...views[0].profile, name: input.name, project_ids: input.project_ids, write: input.write, project_context: input.project_context, enabled: input.enabled, revision: 2 } }; views = [result]; return structuredClone(result); });
+  api.createAgentProfile.mockImplementation(async (input: AccessCreate) => { const result = profile(); result.profile = { ...result.profile, name: input.name, project_ids: input.project_ids ?? [], auto_add_projects: input.auto_add_projects ?? false, write: input.write ?? false, project_context: input.project_context ?? false }; views.push(result); return structuredClone(result); });
+  api.updateAgentProfile.mockImplementation(async (input: AccessUpdate) => { const result = { ...views[0], etag: 'profile-two', profile: { ...views[0].profile, name: input.name, project_ids: input.project_ids, auto_add_projects: input.auto_add_projects ?? false, write: input.write, project_context: input.project_context, enabled: input.enabled, revision: 2 } }; views = [result]; return structuredClone(result); });
   api.revokeAgentProfile.mockImplementation(async () => { views = [{ ...views[0], etag: 'revoked', profile: { ...views[0].profile, enabled: false } }]; return structuredClone(views[0]); });
   api.agentConfiguration.mockResolvedValue(config);
   api.testAgentService.mockResolvedValue({ service_version: '0.3.0' });
@@ -37,13 +37,14 @@ describe('P03 agent settings', () => {
     const user = userEvent.setup(); mount();
     expect(screen.getByRole('checkbox', { name: 'Личное' })).not.toBeChecked();
     expect(screen.getByRole('checkbox', { name: 'PaintIt' })).not.toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Автоматически разрешать новые проекты' })).not.toBeChecked();
     expect(screen.getByRole('checkbox', { name: 'Создавать и изменять задачи' })).not.toBeChecked();
     expect(screen.getByRole('checkbox', { name: 'Передавать пути проектов и прикреплённых файлов' })).not.toBeChecked();
     await user.type(screen.getByRole('textbox', { name: 'Название профиля' }), 'Читатель проекта');
     await user.click(screen.getByRole('checkbox', { name: 'PaintIt' }));
     await user.click(screen.getByRole('button', { name: 'Создать профиль' }));
     const text = await screen.findByRole('textbox', { name: 'Конфигурация MCP' });
-    expect(api.createAgentProfile).toHaveBeenCalledWith({ name: 'Читатель проекта', project_ids: [projectId], write: false, project_context: false, request_id: expect.any(String) });
+    expect(api.createAgentProfile).toHaveBeenCalledWith({ name: 'Читатель проекта', project_ids: [projectId], auto_add_projects: false, write: false, project_context: false, request_id: expect.any(String) });
     expect(text).toHaveValue(config); expect(text).toHaveAttribute('readonly');
     expect((text as HTMLTextAreaElement).value).not.toMatch(/credential|token|secret/i);
     const clipboard = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
@@ -69,25 +70,72 @@ describe('P03 agent settings', () => {
     expect(screen.getByRole('checkbox', { name: 'Доступ включён' })).not.toBeChecked();
   });
 
+  it('saves automatic access as an explicit opt-in and preserves selected projects when disabled', async () => {
+    const user = userEvent.setup(); mount();
+    const automatic = screen.getByRole('checkbox', { name: 'Автоматически разрешать новые проекты' });
+    await user.type(screen.getByRole('textbox', { name: 'Название профиля' }), 'Новые проекты');
+    await user.click(screen.getByRole('checkbox', { name: 'PaintIt' }));
+    await user.click(automatic);
+    expect(screen.getByRole('checkbox', { name: 'Личное' })).not.toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Создавать и изменять задачи' })).not.toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Передавать пути проектов и прикреплённых файлов' })).not.toBeChecked();
+    expect(screen.getByText(/После сохранения новые подключённые проекты/)).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Создать профиль' }));
+    await screen.findByText('Настройки доступа сохранены.');
+    expect(api.createAgentProfile).toHaveBeenCalledWith(expect.objectContaining({ auto_add_projects: true, project_ids: [projectId], write: false, project_context: false }));
+    expect(automatic).toBeChecked();
+    await user.click(automatic);
+    await user.click(screen.getByRole('button', { name: 'Сохранить доступ' }));
+    await waitFor(() => expect(api.updateAgentProfile).toHaveBeenCalledWith(expect.objectContaining({ auto_add_projects: false, project_ids: [projectId], expected_etag: 'profile-one' })));
+    await screen.findByText('Настройки доступа сохранены.');
+    expect(automatic).not.toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'PaintIt' })).toBeChecked();
+  });
+
+  it('loads the saved option per profile and defaults older profiles and new drafts to off', async () => {
+    const automaticProfile = profile();
+    automaticProfile.profile.auto_add_projects = true;
+    const legacy = { ...profile(), profile: { ...profile().profile, id: 'legacy-profile', name: 'Старый профиль' } };
+    Reflect.deleteProperty(legacy.profile, 'auto_add_projects');
+    views = [automaticProfile, legacy];
+    const user = userEvent.setup(); mount();
+    await user.click(await screen.findByRole('button', { name: /Помощник/ }));
+    const automatic = screen.getByRole('checkbox', { name: 'Автоматически разрешать новые проекты' });
+    expect(automatic).toBeChecked();
+    await user.click(screen.getByRole('button', { name: /Старый профиль/ }));
+    expect(automatic).not.toBeChecked();
+    await user.click(screen.getByRole('button', { name: /Помощник/ }));
+    expect(automatic).toBeChecked();
+    await user.click(screen.getByRole('button', { name: 'Новый профиль' }));
+    expect(automatic).not.toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'PaintIt' })).not.toBeChecked();
+  });
+
   it('keeps a failed edit and reuses its request ID; conflict reload is explicit', async () => {
     views = [profile()];
     api.updateAgentProfile.mockRejectedValueOnce({ code: 'IO_ERROR', message: 'Нет ответа', field_errors: {} });
     const user = userEvent.setup(); mount();
     await user.click(await screen.findByRole('button', { name: /Помощник/ }));
+    const automatic = screen.getByRole('checkbox', { name: 'Автоматически разрешать новые проекты' });
+    await user.click(automatic);
     const name = screen.getByRole('textbox', { name: 'Название профиля' });
     await user.clear(name); await user.type(name, 'Мой агент');
     await user.click(screen.getByRole('button', { name: 'Сохранить доступ' }));
     await screen.findByText('Нет ответа');
     expect(name).toHaveValue('Мой агент');
+    expect(automatic).toBeChecked();
     await user.click(screen.getByRole('button', { name: 'Сохранить доступ' }));
     await screen.findByText('Настройки доступа сохранены.');
     expect(api.updateAgentProfile.mock.calls[1][0].request_id).toBe(api.updateAgentProfile.mock.calls[0][0].request_id);
-    api.updateAgentProfile.mockImplementationOnce(async () => { views[0].profile.name = 'Из другого окна'; views[0].etag = 'remote-etag'; throw { code: 'CONFLICT', message: 'Настройки изменились', field_errors: {} }; });
+    expect(api.updateAgentProfile.mock.calls[1][0].auto_add_projects).toBe(true);
+    api.updateAgentProfile.mockImplementationOnce(async () => { views[0].profile.name = 'Из другого окна'; views[0].profile.auto_add_projects = false; views[0].etag = 'remote-etag'; throw { code: 'CONFLICT', message: 'Настройки изменились', field_errors: {} }; });
     await user.clear(name); await user.type(name, 'Новый черновик');
     await user.click(screen.getByRole('button', { name: 'Сохранить доступ' }));
     await screen.findByText('Настройки изменились'); expect(name).toHaveValue('Новый черновик');
+    expect(automatic).toBeChecked();
     await user.click(screen.getByRole('button', { name: 'Загрузить текущие настройки' }));
     await waitFor(() => expect(name).toHaveValue('Из другого окна'));
+    expect(automatic).not.toBeChecked();
   });
 
   it('shows activity metadata and labels the local check without claiming an external MCP connection', async () => {

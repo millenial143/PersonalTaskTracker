@@ -3,6 +3,10 @@
   "title": "AccessUpdate",
   "type": "object",
   "properties": {
+    "auto_add_projects": {
+      "type": "boolean",
+      "default": false
+    },
     "enabled": {
       "type": "boolean"
     },

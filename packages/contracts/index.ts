@@ -1,9 +1,9 @@
 // Generated from Rust schemars JSON schemas. Do not edit.
-export type AccessCreate = { "name": string; "project_context"?: boolean; "project_ids"?: (string)[]; "request_id": string; "write"?: boolean; };
+export type AccessCreate = { "auto_add_projects"?: boolean; "name": string; "project_context"?: boolean; "project_ids"?: (string)[]; "request_id": string; "write"?: boolean; };
 export type AccessList = { "profiles": (ProfileView)[]; };
-export type AccessProfile = { "created_at": string; "enabled": boolean; "id": string; "name": string; "project_context": boolean; "project_ids": (string)[]; "revision": number; "updated_at": string; "write": boolean; };
+export type AccessProfile = { "auto_add_projects"?: boolean; "created_at": string; "enabled": boolean; "id": string; "name": string; "project_context": boolean; "project_ids": (string)[]; "revision": number; "updated_at": string; "write": boolean; };
 export type AccessRevoke = { "expected_etag": string; "profile_id": string; "request_id": string; };
-export type AccessUpdate = { "enabled": boolean; "expected_etag": string; "name": string; "profile_id": string; "project_context": boolean; "project_ids": (string)[]; "request_id": string; "write": boolean; };
+export type AccessUpdate = { "auto_add_projects"?: boolean; "enabled": boolean; "expected_etag": string; "name": string; "profile_id": string; "project_context": boolean; "project_ids": (string)[]; "request_id": string; "write": boolean; };
 export type ApiError = { "code": ErrorCode; "current": unknown; "field_errors": { [key: string]: string; }; "message": string; "request_id": string | null; "retryable": boolean; };
 export type ApplyInstructions = { "expected_file_etag"?: string | null; "expected_template_etag": string; "project_id": string; "request_id": string; };
 export type Availability = "available" | "unavailable" | "read_only" | "schema_unsupported";
