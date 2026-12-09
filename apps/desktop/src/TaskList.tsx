@@ -7,8 +7,16 @@ import { UserTaskBadge } from './userTask';
 
 export type Placement = 'before' | 'after';
 export const isCompleted = (view: TaskView) => ['done', 'canceled'].includes(view.task.status);
-export function projectTaskPositions(views: TaskView[]) {
-  return new Map([...views.filter(view => !isCompleted(view)), ...views.filter(isCompleted)].map((view, index) => [view.task.id, index + 1]));
+export function projectRootTasks(views: TaskView[], complete: boolean) {
+  const available = views.filter(view => !view.task.deleted_at);
+  const ids = new Set(available.map(view => view.task.id));
+  // An unloaded parent is not an orphan. Recover missing/deleted parents only
+  // once the complete project snapshot has been read successfully.
+  return available.filter(view => !view.task.parent_task_id || (complete && !ids.has(view.task.parent_task_id)));
+}
+export function projectTaskPositions(views: TaskView[], complete = true) {
+  const roots = projectRootTasks(views, complete);
+  return new Map([...roots.filter(view => !isCompleted(view)), ...roots.filter(isCompleted)].map((view, index) => [view.task.id, index + 1]));
 }
 
 export function TaskList({ views, startNumber, label, disabled, openingDisabled, orderEtag, onToggle, onOpen, onMove }: {

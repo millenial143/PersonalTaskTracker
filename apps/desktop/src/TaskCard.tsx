@@ -13,10 +13,10 @@ import { projectTaskPositions } from './TaskList';
 
 export type TaskCardHandle = { requestLeave: (action: () => void) => void };
 
-export function TaskCard({ view, views, canWrite, projectUnavailable = false, hasMore, loadingMore, loadMore, onNavigate, navigationRef, projectName, timezone = Intl.DateTimeFormat().resolvedOptions().timeZone, backLabel = 'Назад к проекту', onBusyChange }: {
+export function TaskCard({ view, views, canWrite, projectUnavailable = false, hasMore, projectListComplete = !hasMore, loadingMore, loadMore, onNavigate, navigationRef, projectName, timezone = Intl.DateTimeFormat().resolvedOptions().timeZone, backLabel = 'Назад к проекту', onBusyChange }: {
   view: TaskView; views: TaskView[]; canWrite: boolean; projectUnavailable?: boolean; hasMore: boolean; loadingMore: boolean;
   loadMore: () => void; onNavigate: (view: TaskView | null) => void; navigationRef: Ref<TaskCardHandle>; projectName: string;
-  timezone?: string; backLabel?: string; onBusyChange?: (busy: boolean) => void;
+  timezone?: string; backLabel?: string; onBusyChange?: (busy: boolean) => void; projectListComplete?: boolean;
 }) {
   const queryClient = useQueryClient();
   const taskKey = ['task', view.task.project_id, view.task.id];
@@ -80,7 +80,7 @@ export function TaskCard({ view, views, canWrite, projectUnavailable = false, ha
   const blockedParents = useMemo(() => descendantIds(views, view.task.id), [views, view.task.id]);
   const possibleParents = views.filter(item => !blockedParents.has(item.task.id));
   const children = views.filter(item => item.task.parent_task_id === view.task.id);
-  const positions = useMemo(() => projectTaskPositions(views), [views]);
+  const positions = useMemo(() => projectTaskPositions(views, projectListComplete), [views, projectListComplete]);
   const position = positions.get(view.task.id);
   const parent = views.find(item => item.task.id === current.task.parent_task_id);
   const dueDay = preservedDatetime && base.task.due?.kind === 'datetime'

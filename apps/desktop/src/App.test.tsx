@@ -347,10 +347,15 @@ describe('Task card concurrency and drafts', () => {
 
   it('detaches a child explicitly without changing its description or deadline', async () => {
     const parent = task('Предок'), child = task('Дочерняя'); child.task.parent_task_id = parent.task.id; taskViews = [parent, child];
-    const user = userEvent.setup(); mount(); await ready(); await user.click(await screen.findByRole('button', { name: 'Дочерняя' }));
+    const user = userEvent.setup(); mount(); await ready();
+    expect(screen.queryByRole('button', { name: 'Дочерняя' })).not.toBeInTheDocument();
+    await user.click(await screen.findByRole('button', { name: 'Предок' }));
+    await user.click(await screen.findByRole('button', { name: 'Дочерняя' }));
     await user.selectOptions(screen.getByRole('combobox', { name: 'Родительская задача' }), '');
     await user.click(screen.getByRole('button', { name: 'Сохранить изменения' }));
     await waitFor(() => expect(api.patchTask.mock.calls[0][1]).toEqual({ parent_task_id: null }));
+    await user.click(screen.getByRole('button', { name: 'Назад к проекту' }));
+    expect(await screen.findByRole('button', { name: 'Дочерняя' })).toBeVisible();
   });
 
   it('keeps an open later-page card current when a save resets the project pages', async () => {

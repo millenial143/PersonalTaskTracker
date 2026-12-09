@@ -12,7 +12,7 @@ import { AgentSettingsDialog } from './AgentSettings';
 import { ProjectTree } from './ProjectTree';
 import { TaskCard, type TaskCardHandle } from './TaskCard';
 import { useProjectTasks } from './taskQueries';
-import { TaskList, type Placement } from './TaskList';
+import { projectRootTasks, TaskList, type Placement } from './TaskList';
 import { DashboardView, overviewNames, type Overview, type OverviewFilters } from './DashboardView';
 import { ApplicationSettingsDialog, DatabaseWorkspace, type DatabaseSession } from './DatabaseSettings';
 import { DiscardDialog, ProjectInstructions } from './ProjectInstructions';
@@ -74,8 +74,9 @@ export function Tracker({ databaseSession }: { databaseSession?: DatabaseSession
   const tasksKey = ['tasks', projectId];
   const tasks = useProjectTasks(projectId, !overview);
   const views = useMemo(() => tasks.data?.pages.flatMap(page => page.tasks) ?? [], [tasks.data]);
-  const active = views.filter(view => !['done', 'canceled'].includes(view.task.status));
-  const completed = views.filter(view => ['done', 'canceled'].includes(view.task.status));
+  const roots = projectRootTasks(views, Boolean(tasks.data) && !tasks.hasNextPage && !tasks.error);
+  const active = roots.filter(view => !['done', 'canceled'].includes(view.task.status));
+  const completed = roots.filter(view => ['done', 'canceled'].includes(view.task.status));
   const canWrite = creationProject?.availability === 'available' && !creationProject.project?.archived_at;
   const pageOrderEtag = tasks.data?.pages[0]?.order_etag ?? null;
   const orderEtag = !tasks.error && tasks.data?.pages.every(page => page.order_etag === pageOrderEtag) ? pageOrderEtag : null;
@@ -264,7 +265,7 @@ export function Tracker({ databaseSession }: { databaseSession?: DatabaseSession
         <p id="task-order-help" className={styles.agentHint}>Порядок: перетащите за ⋮⋮ или нажмите Alt + ↑ / ↓ на этой кнопке. Номер показывает позицию в проекте.</p>
         <section aria-labelledby="active-heading" className={styles.taskSection}>
           <div className={styles.sectionHeading}><h2 id="active-heading">Нужно сделать</h2><span className={styles.count}>{active.length}</span></div>
-          {tasks.isPending ? <p role="status" className={styles.loading}>Загружаем задачи…</p> : active.length === 0 && !tasks.error ? <div className={styles.empty}><div className={styles.emptyIcon}><Check size={25} /></div><h3>{completed.length ? 'Все задачи завершены' : 'Пока нет задач'}</h3><p>{completed.length ? 'Добавьте следующий шаг, когда будете готовы.' : 'Добавьте первую задачу в строке выше.'}</p></div> : <TaskList key={`${projectId}-active`} views={active} startNumber={1} label="Открытые задачи" disabled={writing || !canWrite} openingDisabled={writing} orderEtag={orderEtag} onToggle={toggle} onOpen={openTask} onMove={moveTask} />}
+          {tasks.isPending ? <p role="status" className={styles.loading}>Загружаем задачи…</p> : active.length === 0 && !tasks.error ? <div className={styles.empty}><div className={styles.emptyIcon}><Check size={25} /></div><h3>{tasks.hasNextPage ? 'На загруженных страницах нет открытых задач верхнего уровня' : completed.length ? 'Все задачи верхнего уровня завершены' : 'Пока нет задач'}</h3><p>{tasks.hasNextPage ? 'Загрузите ещё задачи. Подзадачи находятся в карточках родителей.' : completed.length ? 'Подзадачи доступны в карточках родителей.' : 'Добавьте первую задачу в строке выше.'}</p></div> : <TaskList key={`${projectId}-active`} views={active} startNumber={1} label="Открытые задачи" disabled={writing || !canWrite} openingDisabled={writing} orderEtag={orderEtag} onToggle={toggle} onOpen={openTask} onMove={moveTask} />}
         </section>
         <Collapsible.Root open={completedOpen} onOpenChange={setCompletedOpen} className={styles.completed}>
           <Collapsible.Trigger className={styles.completedTrigger}><ChevronDown size={16} className={completedOpen ? '' : styles.chevronClosed} />Завершённые ({completed.length})</Collapsible.Trigger>
@@ -294,7 +295,7 @@ function OpenTaskCard({ view, project, onNavigate, navigationRef, timezone, back
   const views = useMemo(() => tasks.data?.pages.flatMap(page => page.tasks) ?? [], [tasks.data]);
   return <TaskCard navigationRef={navigationRef} timezone={timezone} backLabel={backLabel} onBusyChange={onBusyChange} projectName={project?.name ?? 'Проект недоступен'} view={views.find(item => item.task.id === view.task.id) ?? view} views={views}
     canWrite={!blocked && project?.availability === 'available' && !project.project?.archived_at} projectUnavailable={unavailable}
-    hasMore={Boolean(tasks.hasNextPage)} loadingMore={tasks.isFetchingNextPage} loadMore={() => void tasks.fetchNextPage()} onNavigate={onNavigate} />;
+    hasMore={Boolean(tasks.hasNextPage)} projectListComplete={Boolean(tasks.data) && !tasks.hasNextPage && !tasks.error} loadingMore={tasks.isFetchingNextPage} loadMore={() => void tasks.fetchNextPage()} onNavigate={onNavigate} />;
 }
 
 function ConnectProjectDialog({ open, onOpenChange, onConnected }: { open: boolean; onOpenChange: (open: boolean) => void; onConnected: (project: ProjectView) => void }) {
