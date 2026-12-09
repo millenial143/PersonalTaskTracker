@@ -5,7 +5,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { Tracker, createQueryClient } from './App';
 import type { TaskView } from './bridge';
 import { completedNewestFirst, projectTaskPositions } from './TaskList';
-import { readTaskPageSize, saveTaskPageSize, TaskDisplaySettings, TASK_PAGE_SIZE_KEY } from './TaskDisplaySettings';
+import { readTaskPageSize, saveTaskPageSize, TaskDisplaySettings, TASK_PAGE_SIZE_KEY, TASK_PAGE_SIZES_KEY } from './TaskDisplaySettings';
 
 const api = vi.hoisted(() => ({ bootstrap: vi.fn(), getDashboard: vi.fn(), listTasks: vi.fn(), getTask: vi.fn() }));
 vi.mock('./bridge', async importOriginal => ({ ...await importOriginal<typeof import('./bridge')>(), ...api, isDesktop: true }));
@@ -33,19 +33,19 @@ afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('Task display limits', () => {
   it('persists a validated device preference and reports storage failure', async () => {
-    window.localStorage.removeItem(TASK_PAGE_SIZE_KEY); expect(readTaskPageSize()).toBe(20);
+    window.localStorage.removeItem(TASK_PAGE_SIZES_KEY); window.localStorage.removeItem(TASK_PAGE_SIZE_KEY); expect(readTaskPageSize()).toBe(20);
     window.localStorage.setItem(TASK_PAGE_SIZE_KEY, '0'); expect(readTaskPageSize()).toBe(20);
     window.localStorage.setItem(TASK_PAGE_SIZE_KEY, '2.5'); expect(readTaskPageSize()).toBe(20);
     window.localStorage.removeItem(TASK_PAGE_SIZE_KEY);
     const user = userEvent.setup(); const view = render(<TaskDisplaySettings />);
-    const input = screen.getByRole('spinbutton', { name: 'Количество задач за раз' });
+    const input = screen.getByRole('spinbutton', { name: 'Открытые задачи' });
     await user.clear(input); await user.type(input, '3'); await user.click(screen.getByRole('button', { name: 'Сохранить количество' }));
     expect(readTaskPageSize()).toBe(3); view.unmount(); render(<TaskDisplaySettings />);
-    expect(screen.getByRole('spinbutton')).toHaveValue(3);
+    expect(screen.getByRole('spinbutton', { name: 'Открытые задачи' })).toHaveValue(3);
     expect(() => saveTaskPageSize(0)).toThrow(); expect(() => saveTaskPageSize(501)).toThrow();
     const storage = vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => { throw new Error('unavailable'); });
-    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '4' } });
-    fireEvent.submit(screen.getByRole('spinbutton').closest('form')!);
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Открытые задачи' }), { target: { value: '4' } });
+    fireEvent.submit(screen.getByRole('spinbutton', { name: 'Открытые задачи' }).closest('form')!);
     expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось сохранить');
     expect(readTaskPageSize()).toBe(3); storage.mockRestore();
   });

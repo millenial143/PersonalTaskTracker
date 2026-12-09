@@ -341,6 +341,11 @@ impl SqlStore<'_> {
             if input.view == "all" {
                 return Some("all".into());
             }
+            // Deferred tasks remain discoverable in All and task reads, but do
+            // not consume slots or counts in actionable date-based dashboards.
+            if t.extensions.get("ltt.inactive").and_then(Value::as_bool) == Some(true) {
+                return None;
+            }
             let due = due_day(t, zone);
             let planned = t.planned_on.as_deref().and_then(|s| day(s).ok());
             if input.view == "upcoming" {
@@ -449,3 +454,7 @@ fn local_zone() -> Result<chrono_tz::Tz> {
 #[cfg(test)]
 #[path = "sqlite_dashboard_tests.rs"]
 mod dashboard_tests;
+
+#[cfg(test)]
+#[path = "inactive_dashboard_tests.rs"]
+mod inactive_dashboard_tests;

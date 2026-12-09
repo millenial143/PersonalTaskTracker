@@ -5,6 +5,7 @@ import type { DashboardQuery, DashboardSection, ProjectView, TaskStatus, TaskVie
 import styles from './App.module.css';
 import { UserTaskBadge } from './userTask';
 import { useTaskPageSize } from './TaskDisplaySettings';
+import { taskCategory } from './taskActivity';
 
 export type Overview = 'today' | 'upcoming' | 'all';
 export const overviewNames: Record<Overview, string> = { today: 'Сегодня', upcoming: 'Предстоящие', all: 'Все задачи' };
@@ -22,7 +23,7 @@ export function DashboardView({ view, filters, onFilters, projects, timezone, di
   onOpen: (task: TaskView) => void; onToggle: (task: TaskView) => void;
 }) {
   const client = useQueryClient();
-  const pageSize = useTaskPageSize();
+  const pageSize = useTaskPageSize('dashboard');
   const recoveredCursors = useRef(new Set<string>());
   const statuses: TaskStatus[] = ['todo', 'doing', 'waiting', ...(filters.done ? ['done' as const] : []), ...(filters.canceled ? ['canceled' as const] : [])];
   const request: DashboardQuery = { view, timezone, limit: pageSize, ...(view === 'all' ? { include_archived: filters.archived, filters: { include_done: true, statuses } } : {}) };
@@ -76,7 +77,7 @@ export function DashboardView({ view, filters, onFilters, projects, timezone, di
                 {task.due && <span>Срок: {task.due.kind === 'date' ? displayDay(task.due.date) : new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium', timeStyle: 'short', timeZone: timezone }).format(new Date(task.due.at))}</span>}
                 {!writable && <span>Только чтение</span>}
               </div>
-            </div><span className={styles.status}>{statusNames[task.status]}</span>
+            </div><span className={styles.status}>{taskCategory(task) === 'inactive' ? `Неактивная · ${statusNames[task.status]}` : statusNames[task.status]}</span>
           </li>;
         })}
       </ul>

@@ -4,6 +4,7 @@ import { GripVertical } from 'lucide-react';
 import type { TaskView } from './bridge';
 import styles from './App.module.css';
 import { UserTaskBadge } from './userTask';
+import { taskCategory } from './taskActivity';
 
 export type Placement = 'before' | 'after';
 export const isCompleted = (view: TaskView) => ['done', 'canceled'].includes(view.task.status);
@@ -23,7 +24,7 @@ export function completedNewestFirst(views: TaskView[]) {
 }
 export function projectTaskPositions(views: TaskView[], complete = true) {
   const roots = projectRootTasks(views, complete);
-  return new Map([...roots.filter(view => !isCompleted(view)), ...(complete ? completedNewestFirst(roots.filter(isCompleted)) : [])].map((view, index) => [view.task.id, index + 1]));
+  return new Map([...roots.filter(view => taskCategory(view.task) === 'active'), ...(complete ? [...roots.filter(view => taskCategory(view.task) === 'inactive'), ...completedNewestFirst(roots.filter(isCompleted))] : [])].map((view, index) => [view.task.id, index + 1]));
 }
 
 export function TaskList({ views, startNumber, label, disabled, openingDisabled, orderEtag, onToggle, onOpen, onMove }: {
@@ -57,7 +58,7 @@ export function TaskList({ views, startNumber, label, disabled, openingDisabled,
   }
   function canDrop(target: TaskView) {
     const source = drag.current?.view;
-    return movable && target.availability === 'available' && !target.task.deleted_at && source && source.task.id !== target.task.id && source.task.project_id === target.task.project_id && isCompleted(source) === isCompleted(target);
+    return movable && target.availability === 'available' && !target.task.deleted_at && source && source.task.id !== target.task.id && source.task.project_id === target.task.project_id && taskCategory(source.task) === taskCategory(target.task);
   }
   return <ul className={styles.tasks} aria-label={label}>{views.map((view, index) => {
     const done = isCompleted(view);
