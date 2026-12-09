@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ApplyInstructions",
+  "type": "object",
+  "properties": {
+    "expected_file_etag": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "expected_template_etag": {
+      "type": "string"
+    },
+    "project_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "request_id": {
+      "type": "string",
+      "format": "uuid"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "project_id",
+    "request_id",
+    "expected_template_etag"
+  ]
+}

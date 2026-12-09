@@ -107,3 +107,97 @@
 .agentConfig button { display: inline-flex; align-items: center; gap: 7px; }
 .agentService { border-top: 1px solid var(--line); margin-top: 24px; padding-top: 18px; }
 @media (max-width: 720px) { .agentLayout { grid-template-columns: 1fr; } .agentProfiles { border-right: 0; border-bottom: 1px solid var(--line); padding: 0 0 15px; } }
+
+.treeList { list-style: none; margin: 0; padding: 0; min-width: 0; }
+.treeProjectRow { display: flex; align-items: center; min-width: 0; }
+.treeProjectRow .projectButton { flex: 1; min-width: 0; padding-left: 6px; }
+.treeToggle { display: grid; place-items: center; flex-shrink: 0; width: 22px; height: 30px; border: 0; color: var(--muted); background: transparent; border-radius: 4px; }
+.treeToggle:hover { background: var(--soft); }
+.treeBranch { margin-left: 11px; padding-left: 7px; border-left: 1px solid var(--line); }
+.treeSpacer { width: 22px; flex-shrink: 0; }
+.cardTaskLink { padding: 0; text-align: left; border: 0; background: transparent; color: var(--text); overflow-wrap: anywhere; }
+.cardTaskLink:hover { color: var(--accent); text-decoration: underline; }
+.taskDue { margin-left: auto; font-size: 11px; color: var(--muted); white-space: nowrap; }
+.taskPage { width: 100%; max-width: 900px; margin: 0 auto; }
+.taskPage label { display: block; font-size: 13px; font-weight: 500; margin-bottom: 7px; }
+.taskCardHeader { display: flex; align-items: flex-start; justify-content: space-between; gap: 28px; flex-wrap: wrap; }
+.taskHeading { flex: 1 1 280px; min-width: 0; }
+.taskHeading h1 { font-size: 29px; line-height: 1.3; letter-spacing: -.035em; overflow-wrap: anywhere; }
+.editableTitle { display: flex; align-items: flex-start; gap: 12px; width: 100%; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; letter-spacing: inherit; text-align: left; }
+.editableTitle span { min-width: 0; overflow-wrap: anywhere; }
+.editableTitle svg { flex-shrink: 0; margin-top: 10px; color: var(--muted); }
+.editableTitle:hover:not(:disabled) svg { color: var(--accent); }
+.inlineTitleEditor { display: block; width: 100%; min-height: 1.3em; padding: 0; border: 0; border-radius: 0; resize: none; overflow: hidden; background: transparent; color: inherit; font: inherit; letter-spacing: inherit; overflow-wrap: anywhere; }
+.inlineTitleEditor:focus-visible { outline: none; box-shadow: 0 2px var(--accent); }
+.taskMetadata { flex: 0 1 265px; min-width: 0; margin-left: auto; padding-top: 22px; }
+.taskMetadata .userTaskCheckbox { margin-bottom: 18px; }
+.taskDeadline { width: 100%; }
+.taskDeadline .dateActions { gap: 8px; }
+.taskDeadline .dateActions input { min-width: 0; max-width: 100%; }
+@media (max-width: 1040px) {
+  .taskMetadata { flex-basis: 100%; padding-top: 0; display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; flex-wrap: wrap; }
+  .taskMetadata .userTaskCheckbox { margin: 0; }
+  .taskDeadline { width: auto; }
+}
+.backButton { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; border: 0; padding: 5px 0; color: var(--muted); background: transparent; font-size: 13px; }
+.backButton:hover { color: var(--accent); }
+.taskPage .userTaskCheckbox { display: flex; align-items: center; gap: 9px; font-weight: 500; cursor: pointer; }
+.userTaskCheckbox input { width: 17px; height: 17px; accent-color: var(--accent); flex-shrink: 0; }
+.userTaskBadge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; margin-left: 8px; border: 1px solid var(--line); border-radius: 4px; font-size: 11px; font-weight: 400; color: var(--accent); background: var(--soft); vertical-align: middle; text-decoration: none; }
+.userTaskBadge svg { flex-shrink: 0; }
+.cardForm { margin-top: 24px; }
+.cardField { margin-top: 28px; }
+.cardDescription { display: block; width: 100%; min-height: 160px; resize: none; overflow: hidden; border: 0; background: transparent; color: var(--text); padding: 4px 0; border-radius: 0; font: inherit; font-size: 14px; line-height: 1.7; }
+.cardDescription:focus-visible { outline: none; }
+.cardDescription::placeholder { color: var(--muted); }
+.cardField:focus-within > label { color: var(--accent); }
+.dateActions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.dateActions input { width: auto; }
+.dateActions .agentHint { width: 100%; margin-bottom: 0; }
+.dateActions .textButton { padding: 0; }
+.subtasks { border-top: 1px solid var(--line); margin-top: 24px; padding-top: 20px; }
+.subtasks h3 { font-size: 16px; }
+.childRow { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+.childRow .cardTaskLink { flex: 1; }
+.childForm { margin-top: 18px; }
+.conflictCurrent { margin-top: 12px; padding: 10px; border: 1px solid var(--line); border-radius: 6px; color: var(--text); background: var(--surface); }
+.conflictDescription { max-height: 120px; overflow-y: auto; white-space: pre-wrap; }
+.error > .textButton { display: block; }
+
+.clickableTaskRow { cursor: pointer; }
+.clickableTaskRow:hover { background: var(--soft); }
+.taskNumber { min-width: 24px; flex-shrink: 0; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; }
+.dragHandle { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 32px; height: 32px; border: 0; border-radius: 4px; background: transparent; padding: 0; color: var(--muted); cursor: grab; }
+.dragHandle:hover:not(:disabled) { color: var(--accent); background: var(--surface); }
+.dragHandle:active:not(:disabled) { cursor: grabbing; }
+.taskDragging { opacity: .45; }
+.taskRow.dropBefore { box-shadow: inset 0 3px var(--accent); }
+.taskRow.dropAfter { box-shadow: inset 0 -3px var(--accent); }
+
+.taskPlannedDate { margin-bottom: 18px; }
+
+/* Shared overview screens. */
+.overviewNav { display: flex; flex-direction: column; gap: 4px; margin-top: 30px; }
+.dashboard { margin-top: 16px; }
+.dashboardSection { margin: 24px 0; }
+.dashboardFilters { border: 0; display: flex; flex-wrap: wrap; gap: 12px 20px; padding: 0; margin-bottom: 24px; }
+.dashboardFilters legend { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
+.dashboardFilters label { display: flex; align-items: center; gap: 7px; font-size: 13px; }
+.dashboardFilters input { accent-color: var(--accent); }
+.dashboardRow { cursor: pointer; }
+.dashboardRow:hover { background: var(--soft); }
+.dashboardTaskBody { flex: 1; min-width: 0; }
+.dashboardMeta { display: flex; gap: 5px 16px; flex-wrap: wrap; color: var(--muted); font-size: 11px; margin-top: 5px; }
+.dashboardMeta span { overflow-wrap: anywhere; }
+
+.settingsDialog { width: min(760px, calc(100vw - 48px)); max-height: calc(100vh - 48px); overflow-y: auto; }
+.settingsSection { border-top: 1px solid var(--line); margin-top: 24px; padding-top: 20px; }
+.settingsSection h3, .instructionsEditor h3 { margin-bottom: 12px; font-size: 16px; }
+.databasePath { display: block; overflow-wrap: anywhere; white-space: pre-wrap; font-size: 12px; margin: 8px 0; }
+.databaseActions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
+.databaseRecovery { max-width: 760px; padding: 48px 24px; margin: 0 auto; }
+.databaseRecovery h1 { margin-bottom: 20px; }
+.instructionsEditor { margin-top: 28px; }
+.instructionsText { min-height: 210px; resize: vertical; font-size: 13px; line-height: 1.6; margin-bottom: 14px; }
+.projectInstructions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin: 12px 0 24px; color: var(--muted); font-size: 12px; }
+.projectInstructions button { display: inline-flex; align-items: center; gap: 6px; }

@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DatabaseInfo",
+  "type": "object",
+  "properties": {
+    "available": {
+      "type": "boolean"
+    },
+    "context": {
+      "type": "string"
+    },
+    "database_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "message": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "path": {
+      "type": "string"
+    },
+    "schema_version": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "available",
+    "context",
+    "database_id",
+    "message",
+    "path",
+    "schema_version"
+  ]
+}

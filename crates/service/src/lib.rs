@@ -526,11 +526,32 @@ fn handle_connection(mut stream: UnixStream, paths: &Paths, secret: &str) -> Res
         || method.starts_with("projects.")
         || method.starts_with("tasks.")
         || method.starts_with("access.")
+        || method.starts_with("database.")
+        || method.starts_with("instructions.")
         || method == "dashboard.get"
     {
         let mut params = request.get("params").cloned().unwrap_or_else(|| json!({}));
         let mut current_profile = None;
         let result = (|| {
+            if caller.is_none() && matches!(method, "database.open" | "database.create") {
+                access::prepare_database_switch(paths)?;
+            } else {
+                access::prepare_database_bindings(paths)?;
+            }
+            // UI pins its loaded database. Strip this envelope field before
+            // strict domain decoding; stale drafts must never hit another DB.
+            if caller.is_none()
+                && !method.starts_with("database.")
+                && let Some(expected) = params
+                    .as_object_mut()
+                    .and_then(|object| object.remove("expected_database"))
+                && expected.as_str() != Some(access::database_context(paths)?.as_str())
+            {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    "Открыта другая база. Перезагрузите представление перед сохранением",
+                ));
+            }
             if let Some(id) = caller {
                 current_profile = Some(access::authorize(paths, id, method, &mut params)?);
             }

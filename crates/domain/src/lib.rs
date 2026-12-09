@@ -76,6 +76,77 @@ pub type Result<T> = std::result::Result<T, ApiError>;
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = require_fields)]
+pub struct DatabaseInfo {
+    pub database_id: Uuid,
+    pub path: String,
+    pub schema_version: u32,
+    pub context: String,
+    pub available: bool,
+    pub message: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DatabasePathRequest {
+    pub request_id: Uuid,
+    pub path: String,
+    pub expected_database: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InstructionsQuery {
+    pub project_id: Option<Uuid>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = require_fields)]
+pub struct InstructionsSettings {
+    pub project_id: Option<Uuid>,
+    pub text: Option<String>,
+    pub effective_text: String,
+    pub inherited: bool,
+    pub etag: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateInstructions {
+    pub project_id: Option<Uuid>,
+    pub request_id: Uuid,
+    pub text: Option<String>,
+    pub expected_etag: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InstructionsFileState {
+    Missing,
+    Current,
+    Outdated,
+    Conflict,
+    Unavailable,
+    ReadOnly,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = require_fields)]
+pub struct InstructionsStatus {
+    pub project_id: Uuid,
+    pub path: String,
+    pub status: InstructionsFileState,
+    pub file_etag: Option<String>,
+    pub template_etag: String,
+    pub message: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ApplyInstructions {
+    pub project_id: Uuid,
+    pub request_id: Uuid,
+    pub expected_file_etag: Option<String>,
+    pub expected_template_etag: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = require_fields)]
 pub struct Project {
     pub schema_version: u32,
     pub id: Uuid,
@@ -179,6 +250,7 @@ pub struct Task {
     pub schema_version: u32,
     pub id: Uuid,
     pub project_id: Uuid,
+    pub parent_task_id: Option<Uuid>,
     pub title: String,
     pub description: String,
     pub status: TaskStatus,
@@ -247,6 +319,30 @@ pub struct TasksList {
     pub tasks: Vec<TaskView>,
     pub diagnostics: Vec<Diagnostic>,
     pub next_cursor: Option<String>,
+    /// Optimistic snapshot for reordering one healthy, explicitly selected project.
+    pub order_etag: Option<String>,
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskPlacement {
+    Before,
+    After,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReorderTask {
+    pub request_id: Uuid,
+    pub project_id: Uuid,
+    pub task_id: Uuid,
+    pub target_task_id: Uuid,
+    pub placement: TaskPlacement,
+    pub expected_order_etag: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TaskOrderResult {
+    pub project_id: Uuid,
+    pub order_etag: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -299,6 +395,8 @@ pub struct ListTasks {
 pub struct CreateTask {
     pub request_id: Uuid,
     pub project_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_task_id: Option<Uuid>,
     pub title: String,
     #[serde(default)]
     pub description: String,
@@ -319,6 +417,12 @@ pub struct CreateTask {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = nonnull_patch)]
 pub struct TaskPatch {
+    #[serde(
+        default,
+        deserialize_with = "nullable_patch",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub parent_task_id: Option<Option<Uuid>>,
     #[serde(default, deserialize_with = "nonnull")]
     pub title: Option<String>,
     #[serde(default, deserialize_with = "nonnull")]
@@ -371,7 +475,7 @@ fn nonnull<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 fn nonnull_patch(schema: &mut schemars::Schema) {
     if let Some(props) = schema.get_mut("properties").and_then(Value::as_object_mut) {
         for (name, prop) in props.iter_mut() {
-            if name == "due" || name == "planned_on" {
+            if name == "due" || name == "planned_on" || name == "parent_task_id" {
                 continue;
             }
             if prop.get("default").is_some_and(Value::is_null) {
@@ -487,9 +591,10 @@ impl Task {
     pub fn from_create(input: CreateTask, id: Uuid) -> Result<Self> {
         let time = now();
         let task = Self {
-            schema_version: 1,
+            schema_version: 2,
             id,
             project_id: input.project_id,
+            parent_task_id: input.parent_task_id,
             title: input.title.trim().into(),
             description: input.description,
             status: TaskStatus::Todo,
@@ -511,7 +616,18 @@ impl Task {
         Ok(task)
     }
     pub fn validate(&self) -> Result<()> {
-        schema(self.schema_version)?;
+        if self.schema_version != 2 {
+            return Err(ApiError::new(
+                ErrorCode::UnsupportedSchema,
+                "Неподдерживаемая версия задачи",
+            ));
+        }
+        if self.parent_task_id == Some(self.id) {
+            return Err(ApiError::field(
+                "parent_task_id",
+                "Задача не может быть собственной подзадачей",
+            ));
+        }
         text(&self.title, 1, 300, "title")?;
         if self.title.trim() != self.title || self.description.len() > 65536 || self.revision == 0 {
             return Err(ApiError::field("task", "Некорректная задача"));
@@ -628,6 +744,16 @@ impl Task {
                 }
             }
         }
+        if self
+            .extensions
+            .get("ltt.requires_user")
+            .is_some_and(|value| !value.is_boolean())
+        {
+            return Err(ApiError::field(
+                "extensions.ltt.requires_user",
+                "Пометка «Задача для пользователя» должна быть boolean",
+            ));
+        }
         if serde_json::to_vec(&self.extensions).unwrap().len() > 16384 {
             return Err(ApiError::field("extensions", "Расширения превышают 16 KiB"));
         }
@@ -649,6 +775,9 @@ impl Task {
             source
                 .managed_fields
                 .retain(|field| !changed.contains(field));
+        }
+        if let Some(parent_task_id) = patch.parent_task_id {
+            self.parent_task_id = parent_task_id;
         }
         if let Some(description) = patch.description {
             self.description = description;
@@ -843,6 +972,8 @@ pub struct DashboardQuery {
     pub timezone: String,
     #[serde(default)]
     pub project_ids: Vec<Uuid>,
+    #[serde(default)]
+    pub include_archived: bool,
     pub filters: Option<ListTasks>,
     pub cursor: Option<String>,
     pub limit: Option<usize>,

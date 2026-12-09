@@ -7,6 +7,8 @@ use uuid::Uuid;
 struct Profiles {
     profiles: Vec<AccessProfile>,
     pending: Option<Pending>,
+    #[serde(default)]
+    database_bindings: std::collections::BTreeMap<Uuid, String>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -62,6 +64,48 @@ fn load(paths: &Paths) -> ltt_domain::Result<Profiles> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Profiles::default()),
         Err(e) => Err(err(e)),
     }
+}
+pub(super) fn database_context(paths: &Paths) -> ltt_domain::Result<String> {
+    ltt_storage::Store::new(&paths.data)?.request("database.get", json!({}))?["context"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| err("База не вернула идентификатор контекста"))
+}
+// Old installations have no binding map. Bind them before any database switch,
+// not on their first request against an unrelated newly selected database.
+pub(super) fn prepare_database_bindings(paths: &Paths) -> ltt_domain::Result<()> {
+    prepare_bindings(paths, false)
+}
+pub(super) fn prepare_database_switch(paths: &Paths) -> ltt_domain::Result<()> {
+    prepare_bindings(paths, true)
+}
+fn prepare_bindings(paths: &Paths, recovery: bool) -> ltt_domain::Result<()> {
+    let mut state = load(paths)?;
+    if state
+        .profiles
+        .iter()
+        .all(|p| state.database_bindings.contains_key(&p.id))
+    {
+        return Ok(());
+    }
+    let context = match database_context(paths) {
+        Ok(context) => context,
+        Err(_) if recovery => format!(
+            "unavailable:{}",
+            ltt_storage::hash(paths.data.to_string_lossy().as_bytes())
+        ),
+        Err(error) => return Err(error),
+    };
+    for profile in &state.profiles {
+        state
+            .database_bindings
+            .entry(profile.id)
+            .or_insert_with(|| context.clone());
+    }
+    write_json(&paths.data.join("profiles.json"), &state)
+}
+fn binding_matches(paths: &Paths, state: &Profiles, id: Uuid) -> ltt_domain::Result<bool> {
+    Ok(state.database_bindings.get(&id) == Some(&database_context(paths)?))
 }
 fn credential_path(paths: &Paths, id: Uuid) -> PathBuf {
     paths
@@ -169,6 +213,7 @@ pub(super) fn owner_request(
     method: &str,
     params: Value,
 ) -> ltt_domain::Result<Value> {
+    prepare_database_bindings(paths)?;
     let params = match method {
         "access.create" => {
             let mut p: AccessCreate = decode(params)?;
@@ -190,10 +235,12 @@ pub(super) fn owner_request(
     let mut state = load(paths)?;
     if method == "access.list" {
         let _: Empty = decode(params)?;
+        let context = database_context(paths)?;
         return Ok(json!(AccessList {
             profiles: state
                 .profiles
                 .into_iter()
+                .filter(|p| state.database_bindings.get(&p.id) == Some(&context))
                 .map(|p| view(paths, p))
                 .collect::<ltt_domain::Result<_>>()?
         }));
@@ -208,6 +255,9 @@ pub(super) fn owner_request(
     let receipt_path = receipts.join(format!("{request_id}.json"));
     if let Some(pending) = &state.pending {
         if pending.id == request_id {
+            if !binding_matches(paths, &state, pending.receipt.result.profile.id)? {
+                return Err(denied());
+            }
             return replay(&pending.receipt, method, &params);
         }
         // A previous config commit remains retryable even if its receipt could
@@ -218,7 +268,11 @@ pub(super) fn owner_request(
         )?;
     }
     if fs::symlink_metadata(&receipt_path).is_ok() {
-        return replay(&private_json::<Receipt>(&receipt_path)?, method, &params);
+        let receipt = private_json::<Receipt>(&receipt_path)?;
+        if !binding_matches(paths, &state, receipt.result.profile.id)? {
+            return Err(denied());
+        }
+        return replay(&receipt, method, &params);
     }
 
     let mut p = match method {
@@ -255,6 +309,9 @@ pub(super) fn owner_request(
         }
         "access.update" => {
             let mut input: AccessUpdate = decode(params.clone())?;
+            if !binding_matches(paths, &state, input.profile_id)? {
+                return Err(denied());
+            }
             validate_settings(paths, &input.name, &mut input.project_ids)?;
             let mut p = state
                 .profiles
@@ -277,6 +334,9 @@ pub(super) fn owner_request(
         }
         "access.revoke" => {
             let input: AccessRevoke = decode(params.clone())?;
+            if !binding_matches(paths, &state, input.profile_id)? {
+                return Err(denied());
+            }
             let mut p = state
                 .profiles
                 .iter()
@@ -295,6 +355,9 @@ pub(super) fn owner_request(
         _ => return Err(denied()),
     };
     p.project_ids.sort();
+    state
+        .database_bindings
+        .insert(p.id, database_context(paths)?);
     let result = view(paths, p.clone())?;
     state.profiles.retain(|old| old.id != p.id);
     state.profiles.push(p);
@@ -343,13 +406,22 @@ pub(super) fn authorize(
     method: &str,
     params: &mut Value,
 ) -> ltt_domain::Result<AccessProfile> {
+    prepare_database_bindings(paths)?;
+    if !binding_matches(paths, &load(paths)?, id)? {
+        return Err(denied());
+    }
     let p = profile(paths, id)?;
     if !p.enabled {
         return Err(denied());
     }
     let writes = matches!(
         method,
-        "tasks.create" | "tasks.update" | "tasks.delete" | "tasks.restore" | "tasks.copy"
+        "tasks.create"
+            | "tasks.update"
+            | "tasks.reorder"
+            | "tasks.delete"
+            | "tasks.restore"
+            | "tasks.copy"
     );
     if !(writes
         || matches!(
@@ -560,6 +632,15 @@ mod tests {
             "access.create",
             "projects.connect",
             "tasks.create",
+            "tasks.reorder",
+            "database.get",
+            "database.create",
+            "database.open",
+            "database.export",
+            "instructions.get",
+            "instructions.update",
+            "instructions.status",
+            "instructions.apply",
         ] {
             assert!(matches!(
                 authorize(&paths, pid, method, &mut json!({"project_id":id}))

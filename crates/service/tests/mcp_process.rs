@@ -135,6 +135,85 @@ fn mutation(task: &Value) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sdk_reorder_persists_without_task_edits_and_enforces_scope_before_replay() {
+    let f = Fixture::new();
+    let profile = f.profile(vec![f.project.clone()], true, false);
+    let readonly = f.profile(vec![f.project.clone()], false, false);
+    for title in ["Первый шаг", "Второй шаг", "Третий шаг"] {
+        f.owner(
+            "tasks.create",
+            json!({"request_id":Uuid::new_v4(),"project_id":f.project,"title":title}),
+        );
+    }
+    let (writer, _) = f.client(&profile, ProtocolVersion::V_2026_07_28).await;
+    let (reader, _) = f.client(&readonly, ProtocolVersion::V_2026_07_28).await;
+    let tools = writer.list_all_tools().await.unwrap();
+    let reorder_tool = tools.iter().find(|t| t.name == "ltt_reorder_task").unwrap();
+    assert_eq!(
+        reorder_tool.annotations.as_ref().unwrap().read_only_hint,
+        Some(false)
+    );
+    assert!(
+        reorder_tool.input_schema["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("expected_order_etag"))
+    );
+    let list_params = json!({"project_id":f.project,"include_done":true});
+    let before = success(call(&writer, "ltt_list_tasks", list_params.clone()).await);
+    assert!(before["order_etag"].is_string());
+    let original = before["tasks"].as_array().unwrap().clone();
+    let request = json!({
+        "request_id":Uuid::new_v4(), "project_id":f.project,
+        "task_id":original[2]["task"]["id"], "target_task_id":original[0]["task"]["id"],
+        "placement":"before", "expected_order_etag":before["order_etag"]
+    });
+    denied(call(&reader, "ltt_reorder_task", request.clone()).await);
+    let mut unselected = request.clone();
+    unselected["project_id"] = f.other.clone();
+    denied(call(&writer, "ltt_reorder_task", unselected).await);
+    assert_eq!(
+        success(call(&writer, "ltt_list_tasks", list_params.clone()).await),
+        before
+    );
+    let saved = success(call(&writer, "ltt_reorder_task", request.clone()).await);
+    assert_eq!(saved["project_id"], f.project);
+    assert_ne!(saved["order_etag"], before["order_etag"]);
+    assert_eq!(
+        success(call(&writer, "ltt_reorder_task", request.clone()).await),
+        saved
+    );
+    let expected = vec![
+        original[2].clone(),
+        original[0].clone(),
+        original[1].clone(),
+    ];
+    let after = success(call(&writer, "ltt_list_tasks", list_params.clone()).await);
+    // Entire TaskViews, including the task etag and content, remain unchanged.
+    assert_eq!(after["tasks"], json!(expected));
+    assert_eq!(after["order_etag"], saved["order_etag"]);
+    let mut stale = request.clone();
+    stale["request_id"] = json!(Uuid::new_v4());
+    let conflict = call(&writer, "ltt_reorder_task", stale).await;
+    assert_eq!(conflict.is_error, Some(true));
+    assert_eq!(conflict.structured_content.unwrap()["code"], "CONFLICT");
+    reader.cancel().await.unwrap();
+    writer.cancel().await.unwrap();
+    f.stop();
+    let (restarted, _) = f.client(&profile, ProtocolVersion::V_2026_07_28).await;
+    let restored = success(call(&restarted, "ltt_list_tasks", list_params).await);
+    assert_eq!(restored["tasks"], json!(expected));
+    assert_eq!(restored["order_etag"], saved["order_etag"]);
+    f.owner(
+        "access.revoke",
+        json!({"request_id":Uuid::new_v4(),"profile_id":profile["profile"]["id"],"expected_etag":profile["etag"]}),
+    );
+    // A committed idempotency receipt never grants access after revocation.
+    denied(call(&restarted, "ltt_reorder_task", request).await);
+    restarted.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sdk_stdio_full_task_lifecycle_filters_and_restart() {
     let f = Fixture::new();
     let profile = f.profile(vec![f.project.clone(), f.other.clone()], true, true);
@@ -145,7 +224,7 @@ async fn sdk_stdio_full_task_lifecycle_filters_and_restart() {
         ProtocolVersion::V_2025_11_25
     );
     let tools = client.list_all_tools().await.unwrap();
-    assert_eq!(tools.len(), 10);
+    assert_eq!(tools.len(), 11);
     assert!(tools.iter().all(|t| t.name.starts_with("ltt_")));
     let create = json!({"request_id":Uuid::new_v4(),"project_id":f.project,"title":"Подготовить релиз ✓","planned_on":"2026-11-30","tags":["Релиз"]});
     let task = success(call(&client, "ltt_create_task", create.clone()).await);
@@ -333,12 +412,22 @@ async fn sdk_copy_removes_calendar_source_and_context_redacts_links() {
     )
     .unwrap();
     let created = f.owner("tasks.create",json!({"request_id":Uuid::new_v4(),"project_id":f.project,"title":"linked calendar task","file_links":[{"path":"private-file.txt","label":"file"}]}));
-    let task_path = path
-        .join(".tasks/tasks")
-        .join(format!("{}.json", created["task"]["id"].as_str().unwrap()));
     let mut task = created["task"].clone();
     task["source"] = json!({"kind":"calendar_rule","key":"a".repeat(64),"source_id":Uuid::new_v4(),"rule_id":Uuid::new_v4(),"uid":"test-event","occurrence_key":"2026-11-30","start":"2026-11-30T09:00:00Z","end":"2026-11-30T10:00:00Z","timezone":"UTC","sync_state":"active","managed_fields":["title"],"last_applied_fields":{"title":"linked calendar task"},"last_applied_content_hash":"b".repeat(64),"detached":false});
-    fs::write(&task_path, serde_json::to_vec_pretty(&task).unwrap()).unwrap();
+    let info = f.owner("database.get", json!({}));
+    let database = rusqlite::Connection::open(info["path"].as_str().unwrap()).unwrap();
+    let raw = serde_json::to_string(&task).unwrap();
+    database
+        .execute(
+            "UPDATE tasks SET json=?1,etag=?2 WHERE project_id=?3 AND id=?4",
+            rusqlite::params![
+                raw,
+                ltt_storage::hash(raw.as_bytes()),
+                f.project.as_str().unwrap(),
+                task["id"].as_str().unwrap()
+            ],
+        )
+        .unwrap();
     let (client, _) = f.client(&profile, ProtocolVersion::V_2025_11_25).await;
     let visible = success(
         call(
@@ -372,4 +461,428 @@ async fn sdk_copy_removes_calendar_source_and_context_redacts_links() {
             .contains("private-file.txt")
     );
     client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sdk_nested_tasks_preserve_details_and_enforce_hierarchy_scope() {
+    let f = Fixture::new();
+    let writer = f.profile(vec![f.project.clone()], true, false);
+    let readonly = f.profile(vec![f.project.clone()], false, false);
+    let hidden = f.owner(
+        "tasks.create",
+        json!({
+            "request_id": Uuid::new_v4(), "project_id": f.other,
+            "title": "HIDDEN PARENT SENTINEL"
+        }),
+    );
+    let (client, _) = f.client(&writer, ProtocolVersion::V_2025_11_25).await;
+    let (reader, _) = f.client(&readonly, ProtocolVersion::V_2025_11_25).await;
+    let tools = client.list_all_tools().await.unwrap();
+    let create_tool = tools.iter().find(|t| t.name == "ltt_create_task").unwrap();
+    assert!(
+        create_tool.input_schema["properties"]
+            .get("parent_task_id")
+            .is_some()
+    );
+
+    let parent = success(
+        call(
+            &client,
+            "ltt_create_task",
+            json!({
+                "request_id": Uuid::new_v4(), "project_id": f.project, "title": "Родитель"
+            }),
+        )
+        .await,
+    );
+    let create_child = json!({
+        "request_id": Uuid::new_v4(), "project_id": f.project,
+        "parent_task_id": parent["task"]["id"], "title": "Подзадача",
+        "description": "Описание с деталями\nВторая строка", "due": {"kind": "date", "date": "2026-12-20"}
+    });
+    let child = success(call(&client, "ltt_create_task", create_child.clone()).await);
+    assert_eq!(
+        success(call(&client, "ltt_create_task", create_child).await),
+        child
+    );
+    assert_eq!(child["task"]["schema_version"], 2);
+    assert_eq!(child["task"]["parent_task_id"], parent["task"]["id"]);
+    assert_eq!(
+        child["task"]["description"],
+        "Описание с деталями\nВторая строка"
+    );
+    assert_eq!(child["task"]["due"]["date"], "2026-12-20");
+
+    let grandchild = success(
+        call(
+            &client,
+            "ltt_create_task",
+            json!({
+                "request_id": Uuid::new_v4(), "project_id": f.project,
+                "parent_task_id": child["task"]["id"], "title": "Третий уровень"
+            }),
+        )
+        .await,
+    );
+    let mut cycle = mutation(&parent);
+    cycle["patch"] = json!({"parent_task_id": grandchild["task"]["id"]});
+    let rejected = call(&client, "ltt_update_task", cycle).await;
+    assert_eq!(rejected.is_error, Some(true));
+    assert_eq!(
+        rejected.structured_content.unwrap()["code"],
+        "VALIDATION_ERROR"
+    );
+
+    let mut cross_project = mutation(&child);
+    cross_project["patch"] = json!({"parent_task_id": hidden["task"]["id"]});
+    let rejected = call(&client, "ltt_update_task", cross_project).await;
+    assert_eq!(rejected.is_error, Some(true));
+    let serialized = serde_json::to_string(&rejected).unwrap();
+    assert!(!serialized.contains("HIDDEN PARENT SENTINEL"));
+    assert!(!serialized.contains(f.root.path().to_str().unwrap()));
+    assert_eq!(
+        f.owner(
+            "tasks.get",
+            json!({"project_id":f.project,"task_id":child["task"]["id"]})
+        )["etag"],
+        child["etag"]
+    );
+
+    let mut reparent = mutation(&grandchild);
+    reparent["patch"] = json!({"parent_task_id": parent["task"]["id"]});
+    denied(call(&reader, "ltt_update_task", reparent.clone()).await);
+    let reparented = success(call(&client, "ltt_update_task", reparent).await);
+    assert_eq!(reparented["task"]["parent_task_id"], parent["task"]["id"]);
+
+    let mut complete = mutation(&parent);
+    complete["patch"] = json!({"status": "done"});
+    let completed = success(call(&client, "ltt_update_task", complete).await);
+    assert_eq!(completed["task"]["status"], "done");
+    let listed = success(
+        call(
+            &client,
+            "ltt_list_tasks",
+            json!({"project_id":f.project,"include_done":true}),
+        )
+        .await,
+    );
+    assert_eq!(listed["tasks"].as_array().unwrap().len(), 3);
+    let listed_child = listed["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["task"]["id"] == child["task"]["id"])
+        .unwrap();
+    assert_eq!(listed_child["task"]["status"], "todo");
+    assert_eq!(listed_child["task"]["parent_task_id"], parent["task"]["id"]);
+
+    let mut detach = mutation(&child);
+    detach["patch"] =
+        json!({"parent_task_id": null, "due": null, "description": "Обновлённое описание"});
+    let detached = success(call(&client, "ltt_update_task", detach).await);
+    assert!(detached["task"]["parent_task_id"].is_null());
+    assert!(detached["task"]["due"].is_null());
+    assert_eq!(detached["task"]["description"], "Обновлённое описание");
+
+    client.cancel().await.unwrap();
+    reader.cancel().await.unwrap();
+    f.stop();
+    let (restarted, _) = f.client(&writer, ProtocolVersion::V_2026_07_28).await;
+    for task in [&detached, &reparented] {
+        let saved = success(
+            call(
+                &restarted,
+                "ltt_get_task",
+                json!({
+                    "project_id": f.project, "task_id": task["task"]["id"]
+                }),
+            )
+            .await,
+        );
+        assert_eq!(saved["task"], task["task"]);
+    }
+    restarted.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sdk_user_task_marker_roundtrips_with_extensions_and_restart() {
+    let f = Fixture::new();
+    let profile = f.profile(vec![f.project.clone(), f.other.clone()], true, false);
+    let (client, _) = f.client(&profile, ProtocolVersion::V_2025_11_25).await;
+    let tools = client.list_all_tools().await.unwrap();
+    for name in [
+        "ltt_list_tasks",
+        "ltt_get_task",
+        "ltt_get_dashboard",
+        "ltt_create_task",
+        "ltt_update_task",
+    ] {
+        assert!(
+            tools
+                .iter()
+                .find(|t| t.name == name)
+                .unwrap()
+                .description
+                .as_ref()
+                .unwrap()
+                .contains("ltt.requires_user")
+        );
+    }
+    let extensions = json!({"ltt.requires_user":true,"foreign":{"keep":[1,"value"]}});
+    let task = success(
+        call(
+            &client,
+            "ltt_create_task",
+            json!({
+                "request_id":Uuid::new_v4(),"project_id":f.project,"title":"Подтвердить лично",
+                "extensions":extensions
+            }),
+        )
+        .await,
+    );
+    assert_eq!(task["task"]["extensions"], extensions);
+    assert_eq!(task["task"]["status"], "todo");
+    let mut update = mutation(&task);
+    update["patch"] = json!({"description":"Действие пользователя","status":"waiting"});
+    let changed = success(call(&client, "ltt_update_task", update).await);
+    assert_eq!(changed["task"]["extensions"], extensions);
+    let listed = success(call(&client, "ltt_list_tasks", json!({"project_id":f.project})).await);
+    assert_eq!(listed["tasks"][0]["task"]["extensions"], extensions);
+    let mut copy = mutation(&changed);
+    copy["target_project_id"] = f.other.clone();
+    let copied = success(call(&client, "ltt_copy_task", copy).await);
+    assert_eq!(copied["task"]["extensions"], extensions);
+    client.cancel().await.unwrap();
+    f.stop();
+    let (restarted, _) = f.client(&profile, ProtocolVersion::V_2025_11_25).await;
+    for view in [&changed, &copied] {
+        let current = success(
+            call(
+                &restarted,
+                "ltt_get_task",
+                json!({"project_id":view["task"]["project_id"],"task_id":view["task"]["id"]}),
+            )
+            .await,
+        );
+        assert_eq!(current["task"], view["task"]);
+        assert_eq!(current["etag"], view["etag"]);
+    }
+    let mut clear = mutation(&changed);
+    let mut kept = changed["task"]["extensions"].clone();
+    kept["ltt.requires_user"] = json!(false);
+    clear["patch"] = json!({"extensions":kept});
+    let cleared = success(call(&restarted, "ltt_update_task", clear).await);
+    assert_eq!(cleared["task"]["extensions"], kept);
+    assert_eq!(cleared["task"]["status"], "waiting");
+    restarted.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sdk_dashboard_planning_survives_restart_and_all_filters_preserve_scope() {
+    let f = Fixture::new();
+    let profile = f.profile(vec![f.project.clone(), f.personal.clone()], true, false);
+    let due = json!({"kind":"date","date":"2026-12-01"});
+    let project_task = f.owner("tasks.create", json!({"project_id":f.project,"request_id":Uuid::new_v4(),"title":"Project due","planned_on":"2026-11-30","due":due}));
+    f.owner("tasks.create", json!({"project_id":f.personal,"request_id":Uuid::new_v4(),"title":"Personal planned","planned_on":"2026-12-01"}));
+    let finished = f.owner("tasks.create", json!({"project_id":f.project,"request_id":Uuid::new_v4(),"title":"Completed visible only on request"}));
+    let mut finish = mutation(&finished);
+    finish["patch"] = json!({"status":"done"});
+    f.owner("tasks.update", finish);
+    f.owner("tasks.create", json!({"project_id":f.other,"request_id":Uuid::new_v4(),"title":"PRIVATE OUTSIDE SCOPE","planned_on":"2026-12-01"}));
+    let (client, _) = f.client(&profile, ProtocolVersion::V_2026_07_28).await;
+    let today = success(
+        call(
+            &client,
+            "ltt_get_dashboard",
+            json!({"timezone":"Asia/Yekaterinburg","date":"2026-12-01"}),
+        )
+        .await,
+    );
+    assert_eq!(today["total"], 2);
+    assert_eq!(today["sections"][0]["key"], "due_today");
+    assert_eq!(today["sections"][1]["key"], "planned");
+    assert!(!today.to_string().contains("PRIVATE OUTSIDE SCOPE"));
+    let mut update = mutation(&project_task);
+    update["patch"] = json!({"planned_on":"2026-12-05"});
+    let planned = success(call(&client, "ltt_update_task", update).await);
+    assert_eq!(planned["task"]["due"], due);
+    assert_eq!(planned["task"]["planned_on"], "2026-12-05");
+    client.cancel().await.unwrap();
+    f.stop();
+    let (client, _) = f.client(&profile, ProtocolVersion::V_2026_07_28).await;
+    let reopened = success(
+        call(
+            &client,
+            "ltt_get_task",
+            json!({"project_id":f.project,"task_id":project_task["task"]["id"]}),
+        )
+        .await,
+    );
+    assert_eq!(reopened["task"]["planned_on"], "2026-12-05");
+    assert_eq!(reopened["task"]["due"], due);
+    let mut clear = mutation(&reopened);
+    clear["patch"] = json!({"planned_on":null});
+    let cleared = success(call(&client, "ltt_update_task", clear).await);
+    assert!(cleared["task"]["planned_on"].is_null());
+    assert_eq!(cleared["task"]["due"], due);
+    let all = success(call(&client, "ltt_get_dashboard", json!({"view":"all","include_archived":true,"filters":{"statuses":["todo","doing","waiting","done","canceled"]}})).await);
+    assert_eq!(all["total"], 3);
+    assert!(!all.to_string().contains("PRIVATE OUTSIDE SCOPE"));
+    assert!(!all.to_string().contains(f.other.as_str().unwrap()));
+    denied(call(&client, "ltt_get_dashboard", json!({"view":"all","include_archived":true,"project_ids":[f.other],"filters":{"include_done":true}})).await);
+    // External edits to isolated database metadata model archived projects.
+    let info = f.owner("database.get", json!({}));
+    let database = rusqlite::Connection::open(info["path"].as_str().unwrap()).unwrap();
+    let raw: String = database
+        .query_row(
+            "SELECT json FROM projects WHERE id=?1",
+            [f.project.as_str().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let mut project: Value = serde_json::from_str(&raw).unwrap();
+    project["archived_at"] = json!("2026-12-01T00:00:00Z");
+    database
+        .execute(
+            "UPDATE projects SET json=?1 WHERE id=?2",
+            rusqlite::params![
+                serde_json::to_string(&project).unwrap(),
+                f.project.as_str().unwrap()
+            ],
+        )
+        .unwrap();
+    let hidden = success(
+        call(
+            &client,
+            "ltt_get_dashboard",
+            json!({"view":"all","filters":{"include_done":true}}),
+        )
+        .await,
+    );
+    assert_eq!(hidden["total"], 1);
+    let included = success(
+        call(
+            &client,
+            "ltt_get_dashboard",
+            json!({"view":"all","include_archived":true,"filters":{"include_done":true}}),
+        )
+        .await,
+    );
+    assert_eq!(included["total"], 3);
+    let mut forbidden = mutation(&cleared);
+    forbidden["patch"] = json!({"planned_on":"2026-12-06"});
+    let result = call(&client, "ltt_update_task", forbidden).await;
+    assert_eq!(result.is_error, Some(true));
+    assert_eq!(result.structured_content.unwrap()["code"], "READ_ONLY");
+    client.cancel().await.unwrap();
+    f.stop();
+    let (client, _) = f.client(&profile, ProtocolVersion::V_2026_07_28).await;
+    let reopened = success(
+        call(
+            &client,
+            "ltt_get_task",
+            json!({"project_id":f.project,"task_id":project_task["task"]["id"]}),
+        )
+        .await,
+    );
+    assert!(reopened["task"]["planned_on"].is_null());
+    assert_eq!(reopened["task"]["due"], due);
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sdk_database_switch_pins_profiles_and_rejects_stale_ui_context() {
+    let f = Fixture::new();
+    let first = f.owner("database.get", json!({}));
+    let profile = f.profile(vec![f.project.clone()], true, false);
+    let created = f.owner(
+        "tasks.create",
+        json!({"project_id":f.project,"request_id":Uuid::new_v4(),"title":"Portable original"}),
+    );
+    let (client, _) = f.client(&profile, ProtocolVersion::V_2026_07_28).await;
+    // Existing installations predate per-database profile bindings.
+    let profile_file = f.data.join("profiles.json");
+    let mut legacy_profiles: Value =
+        serde_json::from_slice(&fs::read(&profile_file).unwrap()).unwrap();
+    legacy_profiles
+        .as_object_mut()
+        .unwrap()
+        .remove("database_bindings");
+    fs::write(&profile_file, serde_json::to_vec(&legacy_profiles).unwrap()).unwrap();
+    let copy_path = f.root.path().join("portable copy.sqlite3");
+    let copy = f.owner(
+        "database.export",
+        json!({"path":copy_path,"request_id":Uuid::new_v4(),"expected_database":first["context"]}),
+    );
+    assert_eq!(copy["database_id"], first["database_id"]);
+    let open_request =
+        json!({"path":copy_path,"request_id":Uuid::new_v4(),"expected_database":first["context"]});
+    let opened = f.owner("database.open", open_request.clone());
+    assert_eq!(f.owner("database.open", open_request), opened);
+    assert_ne!(opened["context"], first["context"]);
+    assert_eq!(opened["database_id"], first["database_id"]);
+    denied(
+        call(
+            &client,
+            "ltt_get_task",
+            json!({"project_id":f.project,"task_id":created["task"]["id"]}),
+        )
+        .await,
+    );
+    let denied_api = ltt_service::profile_request(
+        &f.data,
+        profile["profile"]["id"].as_str().unwrap(),
+        "instructions.status",
+        json!({"project_id":f.project}),
+    )
+    .unwrap_err();
+    assert_eq!(
+        serde_json::to_value(denied_api.code).unwrap(),
+        "ACCESS_DENIED"
+    );
+    let old_mutation = json!({"project_id":f.project,"task_id":created["task"]["id"],"expected_etag":created["etag"],"request_id":Uuid::new_v4(),"patch":{"title":"WRONG DATABASE"},"expected_database":first["context"]});
+    let stale = ltt_service::tracker_request(&f.data, "tasks.update", old_mutation).unwrap_err();
+    assert_eq!(serde_json::to_value(stale.code).unwrap(), "CONFLICT");
+    assert_eq!(
+        f.owner(
+            "tasks.get",
+            json!({"project_id":f.project,"task_id":created["task"]["id"]})
+        )["task"]["title"],
+        "Portable original"
+    );
+    assert!(
+        f.owner("access.list", json!({}))["profiles"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let fresh = f.profile(vec![f.project.clone()], true, false);
+    let (fresh_client, _) = f.client(&fresh, ProtocolVersion::V_2026_07_28).await;
+    success(
+        call(
+            &fresh_client,
+            "ltt_get_task",
+            json!({"project_id":f.project,"task_id":created["task"]["id"]}),
+        )
+        .await,
+    );
+    f.owner("database.open",json!({"path":first["path"],"request_id":Uuid::new_v4(),"expected_database":opened["context"]}));
+    success(
+        call(
+            &client,
+            "ltt_get_task",
+            json!({"project_id":f.project,"task_id":created["task"]["id"]}),
+        )
+        .await,
+    );
+    denied(
+        call(
+            &fresh_client,
+            "ltt_get_task",
+            json!({"project_id":f.project,"task_id":created["task"]["id"]}),
+        )
+        .await,
+    );
+    client.cancel().await.unwrap();
+    fresh_client.cancel().await.unwrap();
 }

@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ReorderTask",
+  "type": "object",
+  "properties": {
+    "expected_order_etag": {
+      "type": "string"
+    },
+    "placement": {
+      "$ref": "#/$defs/TaskPlacement"
+    },
+    "project_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "request_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "target_task_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "task_id": {
+      "type": "string",
+      "format": "uuid"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "request_id",
+    "project_id",
+    "task_id",
+    "target_task_id",
+    "placement",
+    "expected_order_etag"
+  ],
+  "$defs": {
+    "TaskPlacement": {
+      "type": "string",
+      "enum": [
+        "before",
+        "after"
+      ]
+    }
+  }
+}

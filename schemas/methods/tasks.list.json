@@ -449,6 +449,13 @@
             "format": "uuid",
             "type": "string"
           },
+          "parent_task_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "planned_on": {
             "type": [
               "string",
@@ -508,6 +515,7 @@
           "extensions",
           "file_links",
           "id",
+          "parent_task_id",
           "planned_on",
           "priority",
           "project_id",
@@ -575,6 +583,13 @@
           "null"
         ]
       },
+      "order_etag": {
+        "description": "Optimistic snapshot for reordering one healthy, explicitly selected project.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "tasks": {
         "items": {
           "$ref": "#/$defs/TaskView"
@@ -585,6 +600,7 @@
     "required": [
       "diagnostics",
       "next_cursor",
+      "order_etag",
       "tasks"
     ],
     "title": "TasksList",

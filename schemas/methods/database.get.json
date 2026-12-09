@@ -1,0 +1,109 @@
+{
+  "error": {
+    "$defs": {
+      "ErrorCode": {
+        "enum": [
+          "VALIDATION_ERROR",
+          "NOT_FOUND",
+          "ACCESS_DENIED",
+          "PROJECT_UNAVAILABLE",
+          "STORAGE_UNAVAILABLE",
+          "READ_ONLY",
+          "CONFLICT",
+          "IDEMPOTENCY_MISMATCH",
+          "UNSUPPORTED_SCHEMA",
+          "BUSY",
+          "DISK_FULL",
+          "IO_ERROR",
+          "RECOVERY_REQUIRED",
+          "CURSOR_EXPIRED",
+          "INTEGRATION_UNAVAILABLE"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "code": {
+        "$ref": "#/$defs/ErrorCode"
+      },
+      "current": true,
+      "field_errors": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "type": "object"
+      },
+      "message": {
+        "type": "string"
+      },
+      "request_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "retryable": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "code",
+      "current",
+      "field_errors",
+      "message",
+      "request_id",
+      "retryable"
+    ],
+    "title": "ApiError",
+    "type": "object"
+  },
+  "method": "database.get",
+  "params": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "title": "Empty",
+    "type": "object"
+  },
+  "result": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "available": {
+        "type": "boolean"
+      },
+      "context": {
+        "type": "string"
+      },
+      "database_id": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "message": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "path": {
+        "type": "string"
+      },
+      "schema_version": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "available",
+      "context",
+      "database_id",
+      "message",
+      "path",
+      "schema_version"
+    ],
+    "title": "DatabaseInfo",
+    "type": "object"
+  }
+}

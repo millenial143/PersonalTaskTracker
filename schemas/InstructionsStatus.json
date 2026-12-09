@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "InstructionsStatus",
+  "type": "object",
+  "properties": {
+    "file_etag": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "message": {
+      "type": "string"
+    },
+    "path": {
+      "type": "string"
+    },
+    "project_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "status": {
+      "$ref": "#/$defs/InstructionsFileState"
+    },
+    "template_etag": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "file_etag",
+    "message",
+    "path",
+    "project_id",
+    "status",
+    "template_etag"
+  ],
+  "$defs": {
+    "InstructionsFileState": {
+      "type": "string",
+      "enum": [
+        "missing",
+        "current",
+        "outdated",
+        "conflict",
+        "unavailable",
+        "read_only"
+      ]
+    }
+  }
+}

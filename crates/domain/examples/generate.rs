@@ -14,6 +14,8 @@ fn main() {
         ProjectsList,
         TaskView,
         TasksList,
+        ReorderTask,
+        TaskOrderResult,
         ConnectProject,
         GetTask,
         ListTasks,
@@ -30,7 +32,14 @@ fn main() {
         AccessList,
         AccessCreate,
         AccessUpdate,
-        AccessRevoke
+        AccessRevoke,
+        DatabaseInfo,
+        DatabasePathRequest,
+        InstructionsQuery,
+        InstructionsSettings,
+        UpdateInstructions,
+        InstructionsStatus,
+        ApplyInstructions
     );
     let methods = root.join("schemas/methods");
     std::fs::create_dir_all(&methods).unwrap();
@@ -39,6 +48,7 @@ fn main() {
     method!("projects.get", ProjectId, ProjectView);
     method!("projects.connect", ConnectProject, ProjectView);
     method!("tasks.list", ListTasks, TasksList);
+    method!("tasks.reorder", ReorderTask, TaskOrderResult);
     method!("tasks.get", GetTask, TaskView);
     method!("tasks.create", CreateTask, TaskView);
     method!("tasks.update", UpdateTask, TaskView);
@@ -50,4 +60,16 @@ fn main() {
     method!("access.create", AccessCreate, ProfileView);
     method!("access.update", AccessUpdate, ProfileView);
     method!("access.revoke", AccessRevoke, ProfileView);
+    method!("database.get", Empty, DatabaseInfo);
+    method!("database.create", DatabasePathRequest, DatabaseInfo);
+    method!("database.open", DatabasePathRequest, DatabaseInfo);
+    method!("database.export", DatabasePathRequest, DatabaseInfo);
+    method!("instructions.get", InstructionsQuery, InstructionsSettings);
+    method!(
+        "instructions.update",
+        UpdateInstructions,
+        InstructionsSettings
+    );
+    method!("instructions.status", ProjectId, InstructionsStatus);
+    method!("instructions.apply", ApplyInstructions, InstructionsStatus);
 }

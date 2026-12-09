@@ -15,6 +15,13 @@
         "null"
       ]
     },
+    "order_etag": {
+      "description": "Optimistic snapshot for reordering one healthy, explicitly selected project.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "tasks": {
       "type": "array",
       "items": {
@@ -26,6 +33,7 @@
   "required": [
     "diagnostics",
     "next_cursor",
+    "order_etag",
     "tasks"
   ],
   "$defs": {
@@ -293,6 +301,13 @@
           "type": "string",
           "format": "uuid"
         },
+        "parent_task_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
         "planned_on": {
           "type": [
             "string",
@@ -353,6 +368,7 @@
         "extensions",
         "file_links",
         "id",
+        "parent_task_id",
         "planned_on",
         "priority",
         "project_id",

@@ -36,6 +36,13 @@
         "$ref": "#/$defs/FileLink"
       }
     },
+    "parent_task_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    },
     "planned_on": {
       "type": [
         "string",

@@ -208,9 +208,8 @@ fn tracker_complete_etag_idempotency_and_restart_through_real_service() {
     let create = json!({"request_id":"12345678-1234-4234-8234-123456789002","project_id":id,"title":"  Реальная задача  "});
     let created = tracker_request(&data, "tasks.create", create.clone()).unwrap();
     assert_eq!(created["task"]["title"], "Реальная задача");
-    let file = project
-        .join(".tasks/tasks")
-        .join(format!("{}.json", created["task"]["id"].as_str().unwrap()));
+    assert!(project.join(".ltt-project.json").exists());
+    assert!(!project.join(".tasks/tasks").exists());
     let update = json!({"request_id":"12345678-1234-4234-8234-123456789003","project_id":id,"task_id":created["task"]["id"],"expected_etag":created["etag"],"patch":{"status":"done"}});
     let done = tracker_request(&data, "tasks.update", update.clone()).unwrap();
     assert_eq!(done["task"]["revision"], 2);
@@ -220,13 +219,15 @@ fn tracker_complete_etag_idempotency_and_restart_through_real_service() {
         done
     );
     let mut stale = json!({"request_id":"12345678-1234-4234-8234-123456789004","project_id":id,"task_id":created["task"]["id"],"expected_etag":done["etag"],"patch":{"status":"todo"}});
-    let mut raw = std::fs::read(&file).unwrap();
-    raw.push(b'\n');
-    std::fs::write(&file, &raw).unwrap();
+    let changed = tracker_request(&data,"tasks.update",json!({"request_id":"12345678-1234-4234-8234-123456789006","project_id":id,"task_id":created["task"]["id"],"expected_etag":done["etag"],"patch":{"description":"External writer"}})).unwrap();
     let conflict = tracker_request(&data, "tasks.update", stale.take()).unwrap_err();
     assert_eq!(serde_json::to_value(conflict.code).unwrap(), "CONFLICT");
     assert!(conflict.current.is_some());
-    assert_eq!(std::fs::read(&file).unwrap(), raw);
+    assert_eq!(
+        conflict.current.as_ref().unwrap()["task"]["description"],
+        "External writer"
+    );
+    assert_ne!(changed["etag"], done["etag"]);
     stop_service(&data).unwrap();
     wait_for_exit(&mut service.child);
     let _again = ServiceProcess::start(&data);
@@ -251,9 +252,9 @@ fn tracker_busy_is_typed_and_arrives_before_client_timeout() {
     let _service = ServiceProcess::start(root.path());
     let projects = tracker_request(root.path(), "projects.list", json!({})).unwrap();
     let id = &projects["personal_project_id"];
-    let lockpath = root.path().join("personal/.tasks/.runtime/write.lock");
-    let lock = std::fs::File::create(lockpath).unwrap();
-    lock.lock().unwrap();
+    let database = tracker_request(root.path(), "database.get", json!({})).unwrap();
+    let lock = rusqlite::Connection::open(database["path"].as_str().unwrap()).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
     let began = Instant::now();
     let error=tracker_request(root.path(),"tasks.create",json!({"request_id":"12345678-1234-4234-8234-123456789005","project_id":id,"title":"blocked"})).unwrap_err();
     assert_eq!(serde_json::to_value(error.code).unwrap(), "BUSY");

@@ -190,6 +190,13 @@
               "array"
             ]
           },
+          "parent_task_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "planned_on": {
             "type": [
               "string",
@@ -495,6 +502,13 @@
             "format": "uuid",
             "type": "string"
           },
+          "parent_task_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "planned_on": {
             "type": [
               "string",
@@ -554,6 +568,7 @@
           "extensions",
           "file_links",
           "id",
+          "parent_task_id",
           "planned_on",
           "priority",
           "project_id",

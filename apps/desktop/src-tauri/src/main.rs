@@ -14,17 +14,48 @@ fn bridge_error(message: impl Into<String>) -> Value {
 }
 
 #[tauri::command]
-async fn tracker_bootstrap(state: State<'_, TrackerState>) -> Result<Value, Value> {
+async fn tracker_bootstrap(
+    state: State<'_, TrackerState>,
+    expected_database: Option<String>,
+) -> Result<Value, Value> {
     let data_dir = state.data_dir.clone();
     let executable = state.executable.clone();
     tauri::async_runtime::spawn_blocking(move || {
         ltt_service::ensure_service(&executable, &data_dir).map_err(bridge_error)?;
-        ltt_service::tracker_request(&data_dir, "projects.list", json!({})).map_err(|error| {
+        let params = expected_database
+            .map_or_else(|| json!({}), |context| json!({"expected_database":context}));
+        ltt_service::tracker_request(&data_dir, "projects.list", params).map_err(|error| {
             serde_json::to_value(error).unwrap_or_else(|_| bridge_error("Ошибка службы"))
         })
     })
     .await
     .map_err(|error| bridge_error(format!("Ошибка фоновой операции: {error}")))?
+}
+
+fn interface_method_allowed(method: &str) -> bool {
+    matches!(
+        method,
+        "projects.list"
+            | "projects.connect"
+            | "tasks.list"
+            | "tasks.get"
+            | "tasks.create"
+            | "tasks.update"
+            | "tasks.reorder"
+            | "dashboard.get"
+            | "database.get"
+            | "database.create"
+            | "database.open"
+            | "database.export"
+            | "instructions.get"
+            | "instructions.update"
+            | "instructions.status"
+            | "instructions.apply"
+            | "access.list"
+            | "access.create"
+            | "access.update"
+            | "access.revoke"
+    )
 }
 
 #[tauri::command]
@@ -33,25 +64,19 @@ async fn tracker_request(
     params: Value,
     state: State<'_, TrackerState>,
 ) -> Result<Value, Value> {
-    if !matches!(
-        method.as_str(),
-        "projects.list"
-            | "projects.connect"
-            | "tasks.list"
-            | "tasks.get"
-            | "tasks.create"
-            | "tasks.update"
-            | "access.list"
-            | "access.create"
-            | "access.update"
-            | "access.revoke"
-    ) {
+    if !interface_method_allowed(&method) {
         return Err(
             json!({"code":"ACCESS_DENIED", "message":"Эта операция недоступна в интерфейсе", "field_errors":{}, "retryable":false, "request_id":null, "current":null}),
         );
     }
     let data_dir = state.data_dir.clone();
+    let executable = state.executable.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        // Database recovery must work even when project bootstrap cannot read
+        // a missing or invalid selected database.
+        if method.starts_with("database.") {
+            ltt_service::ensure_service(&executable, &data_dir).map_err(bridge_error)?;
+        }
         ltt_service::tracker_request(&data_dir, &method, params).map_err(|error| {
             serde_json::to_value(error).unwrap_or_else(|_| bridge_error("Ошибка службы"))
         })
@@ -75,12 +100,15 @@ fn configuration(
 async fn agent_configuration(
     state: State<'_, TrackerState>,
     profile_id: String,
+    expected_database: Option<String>,
 ) -> Result<String, Value> {
     let data_dir = state.data_dir.clone();
     let executable = state.executable.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let params = expected_database
+            .map_or_else(|| json!({}), |context| json!({"expected_database":context}));
         let profiles =
-            ltt_service::tracker_request(&data_dir, "access.list", json!({})).map_err(|error| {
+            ltt_service::tracker_request(&data_dir, "access.list", params).map_err(|error| {
                 serde_json::to_value(error).unwrap_or_else(|_| bridge_error("Ошибка службы"))
             })?;
         if !profiles["profiles"].as_array().is_some_and(|profiles| {
@@ -130,6 +158,44 @@ async fn choose_project_folder(app: tauri::AppHandle) -> Result<Option<String>, 
     .map_err(|error| format!("Не удалось открыть выбор папки: {error}"))?
 }
 
+#[tauri::command]
+async fn choose_database_file(
+    app: tauri::AppHandle,
+    mode: String,
+) -> Result<Option<String>, String> {
+    if !matches!(mode.as_str(), "create" | "open" | "export") {
+        return Err("Неизвестный режим выбора базы".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let picker = app
+            .dialog()
+            .file()
+            .add_filter("База Local Task Tracker", &["sqlite3", "sqlite", "db"]);
+        let selected = match mode.as_str() {
+            "open" => picker.set_title("Открыть базу задач").blocking_pick_file(),
+            "create" => picker
+                .set_title("Создать базу задач")
+                .set_file_name("tasks.sqlite3")
+                .blocking_save_file(),
+            _ => picker
+                .set_title("Сохранить копию базы")
+                .set_file_name("tasks-copy.sqlite3")
+                .blocking_save_file(),
+        };
+        selected
+            .map(|file| {
+                file.into_path()
+                    .map_err(|error| format!("Некорректный путь: {error}"))?
+                    .into_os_string()
+                    .into_string()
+                    .map_err(|_| "Путь должен быть в UTF-8".to_string())
+            })
+            .transpose()
+    })
+    .await
+    .map_err(|error| format!("Не удалось открыть выбор файла: {error}"))?
+}
+
 fn main() {
     let mut arguments: Vec<OsString> = std::env::args_os().collect();
     if arguments.get(1).is_some_and(|arg| arg == "--ltt-cli") {
@@ -174,7 +240,8 @@ fn main() {
             tracker_request,
             agent_configuration,
             agent_test_service,
-            choose_project_folder
+            choose_project_folder,
+            choose_database_file
         ])
         .run(tauri::generate_context!())
         .expect("Не удалось запустить окно Local Task Tracker");
@@ -182,6 +249,17 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn overview_is_readable_without_exposing_other_service_commands() {
+        assert!(super::interface_method_allowed("dashboard.get"));
+        assert!(super::interface_method_allowed("tasks.update"));
+        assert!(super::interface_method_allowed("database.open"));
+        assert!(super::interface_method_allowed("instructions.apply"));
+        assert!(!super::interface_method_allowed("files.write"));
+        assert!(!super::interface_method_allowed("service.stop"));
+        assert!(!super::interface_method_allowed("data.move"));
+        assert!(!super::interface_method_allowed("unknown"));
+    }
     use super::*;
     #[test]
     fn client_configuration_keeps_paths_as_arguments_and_contains_no_credential() {

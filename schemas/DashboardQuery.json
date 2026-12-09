@@ -25,6 +25,10 @@
         }
       ]
     },
+    "include_archived": {
+      "type": "boolean",
+      "default": false
+    },
     "limit": {
       "type": [
         "integer",
