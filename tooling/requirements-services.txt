@@ -1,0 +1,13 @@
+# Shared test runtime; keep the HTTP versions aligned with services/mock-llm.
+fastapi==0.121.3
+uvicorn==0.38.0
+pydantic==2.12.4
+httpx==0.28.1
+pytest==8.4.2
+faster-whisper==1.2.1
+ctranslate2==4.6.0
+huggingface-hub==0.36.0
+numpy==2.2.6
+av==16.0.1
+onnxruntime==1.23.2
+tokenizers==0.22.1
