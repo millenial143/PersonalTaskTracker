@@ -1,0 +1,179 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DashboardQuery",
+  "type": "object",
+  "properties": {
+    "cursor": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "date": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "filters": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ListTasks"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "include_archived": {
+      "type": "boolean",
+      "default": false
+    },
+    "limit": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint",
+      "minimum": 0
+    },
+    "project_ids": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "string",
+        "format": "uuid"
+      }
+    },
+    "timezone": {
+      "type": "string",
+      "default": ""
+    },
+    "view": {
+      "type": "string",
+      "default": "today"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "ListTasks": {
+      "type": "object",
+      "properties": {
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "due_from": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "due_to": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "has_dates": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "include_deleted": {
+          "type": "boolean",
+          "default": false
+        },
+        "include_done": {
+          "type": "boolean",
+          "default": false
+        },
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        },
+        "planned_from": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "planned_to": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "priorities": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Priority"
+          }
+        },
+        "project_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "project_ids": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "query": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "statuses": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TaskStatus"
+          }
+        },
+        "tags": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Priority": {
+      "type": "string",
+      "enum": [
+        "none",
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "TaskStatus": {
+      "type": "string",
+      "enum": [
+        "todo",
+        "doing",
+        "waiting",
+        "done",
+        "canceled"
+      ]
+    }
+  }
+}

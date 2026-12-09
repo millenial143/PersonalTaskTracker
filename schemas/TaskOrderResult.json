@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TaskOrderResult",
+  "type": "object",
+  "properties": {
+    "order_etag": {
+      "type": "string"
+    },
+    "project_id": {
+      "type": "string",
+      "format": "uuid"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "project_id",
+    "order_etag"
+  ]
+}

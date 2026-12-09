@@ -1,0 +1,75 @@
+use ltt_domain::*;
+use schemars::schema_for;
+fn main() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    std::fs::create_dir_all(root.join("schemas")).unwrap();
+    macro_rules! emit {($($t:ty),*)=>{$( {let schema=schema_for!($t);std::fs::write(root.join("schemas").join(concat!(stringify!($t),".json")),format!("{}\n",serde_json::to_string_pretty(&schema).unwrap())).unwrap();} )*};}
+    emit!(
+        ApiError,
+        Project,
+        Registry,
+        StorageManifest,
+        Task,
+        ProjectView,
+        ProjectsList,
+        TaskView,
+        TasksList,
+        ReorderTask,
+        TaskOrderResult,
+        ConnectProject,
+        GetTask,
+        ListTasks,
+        CreateTask,
+        UpdateTask,
+        Empty,
+        ProjectId,
+        MutateTask,
+        CopyTask,
+        DashboardQuery,
+        Dashboard,
+        AccessProfile,
+        ProfileView,
+        AccessList,
+        AccessCreate,
+        AccessUpdate,
+        AccessRevoke,
+        DatabaseInfo,
+        DatabasePathRequest,
+        InstructionsQuery,
+        InstructionsSettings,
+        UpdateInstructions,
+        InstructionsStatus,
+        ApplyInstructions
+    );
+    let methods = root.join("schemas/methods");
+    std::fs::create_dir_all(&methods).unwrap();
+    macro_rules! method {($name:literal,$request:ty,$response:ty)=>{{let value=serde_json::json!({"method":$name,"params":schema_for!($request),"result":schema_for!($response),"error":schema_for!(ApiError)}); std::fs::write(methods.join(concat!($name,".json")),format!("{}\n",serde_json::to_string_pretty(&value).unwrap())).unwrap();}};}
+    method!("projects.list", Empty, ProjectsList);
+    method!("projects.get", ProjectId, ProjectView);
+    method!("projects.connect", ConnectProject, ProjectView);
+    method!("tasks.list", ListTasks, TasksList);
+    method!("tasks.reorder", ReorderTask, TaskOrderResult);
+    method!("tasks.get", GetTask, TaskView);
+    method!("tasks.create", CreateTask, TaskView);
+    method!("tasks.update", UpdateTask, TaskView);
+    method!("tasks.delete", MutateTask, TaskView);
+    method!("tasks.restore", MutateTask, TaskView);
+    method!("tasks.copy", CopyTask, TaskView);
+    method!("dashboard.get", DashboardQuery, Dashboard);
+    method!("access.list", Empty, AccessList);
+    method!("access.create", AccessCreate, ProfileView);
+    method!("access.update", AccessUpdate, ProfileView);
+    method!("access.revoke", AccessRevoke, ProfileView);
+    method!("database.get", Empty, DatabaseInfo);
+    method!("database.create", DatabasePathRequest, DatabaseInfo);
+    method!("database.open", DatabasePathRequest, DatabaseInfo);
+    method!("database.export", DatabasePathRequest, DatabaseInfo);
+    method!("instructions.get", InstructionsQuery, InstructionsSettings);
+    method!(
+        "instructions.update",
+        UpdateInstructions,
+        InstructionsSettings
+    );
+    method!("instructions.status", ProjectId, InstructionsStatus);
+    method!("instructions.apply", ApplyInstructions, InstructionsStatus);
+}

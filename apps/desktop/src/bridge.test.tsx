@@ -1,0 +1,24 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+const native = vi.hoisted(() => ({ invoke: vi.fn() }));
+vi.mock('@tauri-apps/api/core', () => ({ invoke: native.invoke, isTauri: () => true }));
+import { adoptDatabaseContext, agentConfiguration, bootstrap, changeDatabase, createTask, getDatabase } from './bridge';
+
+beforeEach(() => { vi.resetAllMocks(); adoptDatabaseContext(undefined); native.invoke.mockResolvedValue({}); });
+describe('database context at desktop boundary', () => {
+  it('keeps the adopted context on reads and writes until an explicit switch, even when polling observes another database', async () => {
+    adoptDatabaseContext('database-A'); native.invoke.mockResolvedValueOnce({ context: 'database-B' });
+    await getDatabase(); expect(native.invoke).toHaveBeenLastCalledWith('tracker_request', { method: 'database.get', params: {} });
+    await createTask('project', 'Title', 'request');
+    expect(native.invoke).toHaveBeenLastCalledWith('tracker_request', { method: 'tasks.create', params: { project_id: 'project', title: 'Title', request_id: 'request', expected_database: 'database-A' } });
+    await bootstrap(); expect(native.invoke).toHaveBeenLastCalledWith('tracker_bootstrap', { expectedDatabase: 'database-A' });
+    await agentConfiguration('profile'); expect(native.invoke).toHaveBeenLastCalledWith('agent_configuration', { profileId: 'profile', expectedDatabase: 'database-A' });
+    adoptDatabaseContext('database-B'); await createTask('project', 'Title', 'other');
+    expect(native.invoke.mock.lastCall?.[1].params.expected_database).toBe('database-B');
+  });
+  it('passes the prior context for idempotent database operations and supports initial recovery without a context', async () => {
+    await changeDatabase('open', '/tmp/recovery.sqlite3', 'first');
+    expect(native.invoke.mock.lastCall?.[1].params).toEqual({ path: '/tmp/recovery.sqlite3', request_id: 'first' });
+    adoptDatabaseContext('database-A'); await changeDatabase('create', '/tmp/new.sqlite3', 'retry');
+    expect(native.invoke.mock.lastCall?.[1].params).toEqual({ path: '/tmp/new.sqlite3', request_id: 'retry', expected_database: 'database-A' });
+  });
+});
