@@ -64,12 +64,13 @@ describe('Project task hierarchy', () => {
 
   it('does not promote a child whose parent is on a later page or claim that the project is empty', async () => {
     const parent = task('Поздний родитель'), child = task('Ранняя подзадача', parent); views = [child, parent];
-    api.listTasks.mockImplementation(async (_project: string, cursor?: string) => page(cursor ? [parent] : [child], cursor ? null : 'next'));
+    let finishPage: (value: ReturnType<typeof page>) => void = () => {};
+    api.listTasks.mockImplementation(async (_project: string, cursor?: string) => cursor ? new Promise(resolve => { finishPage = resolve; }) : page([child], 'next'));
     const user = userEvent.setup(); await openProject();
     expect(await screen.findByText('На загруженных страницах нет открытых задач верхнего уровня')).toBeVisible();
     expect(screen.queryByText('Пока нет задач')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Ранняя подзадача' })).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Загрузить ещё задачи' }));
+    finishPage(page([parent]));
     await screen.findByRole('button', { name: 'Поздний родитель' });
     expect(screen.queryByRole('button', { name: 'Ранняя подзадача' })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Поздний родитель' }));
@@ -83,7 +84,6 @@ describe('Project task hierarchy', () => {
       return page([child], 'next');
     });
     const user = userEvent.setup(); await openProject();
-    await user.click(await screen.findByRole('button', { name: 'Загрузить ещё задачи' }));
     await screen.findByText('Страница не загрузилась');
     expect(screen.queryByRole('button', { name: 'Без родителя' })).not.toBeInTheDocument();
     api.listTasks.mockImplementation(async () => page([child]));

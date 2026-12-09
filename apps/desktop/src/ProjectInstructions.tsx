@@ -5,6 +5,7 @@ import { FileText, X } from 'lucide-react';
 import type { InstructionsSettings, InstructionsStatus } from '../../../packages/contracts';
 import { applyInstructions, getInstructions, getInstructionsStatus, normalizeError, saveInstructions } from './bridge';
 import styles from './App.module.css';
+import { BulkInstructionsDialog } from './BulkInstructionsDialog';
 
 export const instructionStates: Record<InstructionsStatus['status'], string> = {
   missing: 'Инструкции не добавлены', current: 'Инструкции добавлены', outdated: 'Есть новая версия инструкций',
@@ -29,6 +30,7 @@ export function InstructionsEditor({ projectId, disabled = false, onDirtyChange,
   const [inherited, setInherited] = useState(Boolean(projectId));
   const global = useQuery({ queryKey: ['instructions', 'global'], queryFn: () => getInstructions(), enabled: Boolean(projectId && inherited), refetchInterval: projectId && inherited ? 2000 : false, refetchIntervalInBackground: false });
   const [notice, setNotice] = useState('');
+  const [bulkTemplate, setBulkTemplate] = useState<InstructionsSettings | null>(null);
   const attempts = useRef(new Map<string, string>());
   const dirty = Boolean(base && (projectId && inherited ? !base.inherited : (projectId && base.inherited) || text !== base.effective_text));
   function accept(value: InstructionsSettings) { setBase(value); setText(value.effective_text); setInherited(Boolean(projectId && value.inherited)); }
@@ -41,22 +43,27 @@ export function InstructionsEditor({ projectId, disabled = false, onDirtyChange,
     },
     onSuccess: async value => { accept(value); setNotice('Шаблон сохранён.'); await client.invalidateQueries({ queryKey: ['instructions'] }); await client.invalidateQueries({ queryKey: ['instructions-status'] }); },
   });
-  useEffect(() => { if (query.data && !dirty && !save.isPending && query.data.etag !== base?.etag) accept(query.data); }, [query.data, dirty, save.isPending, base?.etag]);
+  useEffect(() => { if (query.data && !dirty && !save.isPending && !bulkTemplate && query.data.etag !== base?.etag) accept(query.data); }, [query.data, dirty, save.isPending, base?.etag, bulkTemplate]);
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
-  useEffect(() => { onBusyChange?.(save.isPending); }, [save.isPending, onBusyChange]);
+  useEffect(() => { onBusyChange?.(save.isPending || Boolean(bulkTemplate)); }, [save.isPending, bulkTemplate, onBusyChange]);
   const error = save.error ?? query.error;
   const id = `instructions-text-${projectId ?? 'global'}`;
   return <section className={styles.instructionsEditor}>
     <h3>{projectId ? 'Текст для этого проекта' : 'Общие инструкции для агентов'}</h3>
     <p className={styles.agentHint}>{projectId ? 'По умолчанию используется общий шаблон. Сохранение шаблона не меняет AGENTS.md — примените его отдельной кнопкой ниже.' : 'Этот текст используется в проектах без собственного шаблона. Изменение не переписывает уже созданные AGENTS.md.'}</p>
     {query.isPending && <p>Загружаем инструкции…</p>}
-    {base && <form onSubmit={event => { event.preventDefault(); if (dirty && !disabled && !save.isPending) save.mutate(); }}>
-      {projectId && <label className={styles.agentCheckbox}><input type="checkbox" checked={inherited} disabled={disabled || save.isPending} onChange={event => { if (!event.target.checked && inherited) setText(global.data?.effective_text ?? text); setInherited(event.target.checked); setNotice(''); save.reset(); }} />Использовать общий шаблон</label>}
+    {base && <form onSubmit={event => { event.preventDefault(); if (dirty && !disabled && !save.isPending && !bulkTemplate) save.mutate(); }}>
+      {projectId && <label className={styles.agentCheckbox}><input type="checkbox" checked={inherited} disabled={disabled || save.isPending || Boolean(bulkTemplate)} onChange={event => { if (!event.target.checked && inherited) setText(global.data?.effective_text ?? text); setInherited(event.target.checked); setNotice(''); save.reset(); }} />Использовать общий шаблон</label>}
       <label htmlFor={id}>{projectId && inherited ? 'Общий шаблон' : 'Текст инструкций'}</label>
-      <textarea id={id} className={`${styles.agentInput} ${styles.instructionsText}`} value={inherited ? global.data?.effective_text ?? query.data?.effective_text ?? text : text} readOnly={inherited} disabled={disabled || save.isPending} onChange={event => { setText(event.target.value); setNotice(''); save.reset(); }} />
+      <textarea id={id} className={`${styles.agentInput} ${styles.instructionsText}`} value={inherited ? global.data?.effective_text ?? query.data?.effective_text ?? text : text} readOnly={inherited} disabled={disabled || save.isPending || Boolean(bulkTemplate)} onChange={event => { setText(event.target.value); setNotice(''); save.reset(); }} />
       {query.data && query.data.etag !== base.etag && dirty && <p className={styles.warning}>Шаблон изменился в другом окне. Ваш текст сохранён в редакторе.</p>}
-      <button type="submit" className={styles.secondary} disabled={!dirty || disabled || save.isPending || (!inherited && !text.trim())}>{save.isPending ? 'Сохраняем…' : 'Сохранить шаблон'}</button>
+      <button type="submit" className={styles.secondary} disabled={!dirty || disabled || save.isPending || Boolean(bulkTemplate) || (!inherited && !text.trim())}>{save.isPending ? 'Сохраняем…' : 'Сохранить шаблон'}</button>
     </form>}
+    {!projectId && <>
+      <button type="button" className={styles.secondary} disabled={disabled || dirty || save.isPending || !base || Boolean(bulkTemplate)} onClick={() => base && setBulkTemplate(base)}>Обновить в проектах</button>
+      {dirty && <p className={styles.agentHint}>Сначала сохраните общий шаблон, затем обновите его в проектах.</p>}
+      {bulkTemplate && <BulkInstructionsDialog template={bulkTemplate} onClose={() => setBulkTemplate(null)} />}
+    </>}
     {error && <div role="alert" className={styles.error}><p>{normalizeError(error).message}</p><button type="button" className={styles.textButton} disabled={save.isPending} onClick={async () => { const updated = await query.refetch(); if (updated.data) { if (dirty) setBase(updated.data); else accept(updated.data); save.reset(); } }}>Обновить версию, сохранив мой текст</button></div>}
     {notice && <p className={styles.notice}>{notice}</p>}
   </section>;

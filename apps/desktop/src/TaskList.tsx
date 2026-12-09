@@ -14,9 +14,16 @@ export function projectRootTasks(views: TaskView[], complete: boolean) {
   // once the complete project snapshot has been read successfully.
   return available.filter(view => !view.task.parent_task_id || (complete && !ids.has(view.task.parent_task_id)));
 }
+export function completedNewestFirst(views: TaskView[]) {
+  const time = (view: TaskView) => {
+    const value = Date.parse(view.task.completed_at ?? view.task.updated_at);
+    return Number.isFinite(value) ? value : 0;
+  };
+  return [...views].sort((a, b) => time(b) - time(a) || a.task.id.localeCompare(b.task.id));
+}
 export function projectTaskPositions(views: TaskView[], complete = true) {
   const roots = projectRootTasks(views, complete);
-  return new Map([...roots.filter(view => !isCompleted(view)), ...roots.filter(isCompleted)].map((view, index) => [view.task.id, index + 1]));
+  return new Map([...roots.filter(view => !isCompleted(view)), ...(complete ? completedNewestFirst(roots.filter(isCompleted)) : [])].map((view, index) => [view.task.id, index + 1]));
 }
 
 export function TaskList({ views, startNumber, label, disabled, openingDisabled, orderEtag, onToggle, onOpen, onMove }: {

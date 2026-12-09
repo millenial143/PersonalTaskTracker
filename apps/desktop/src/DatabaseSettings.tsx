@@ -7,6 +7,7 @@ import type { DatabaseInfo } from '../../../packages/contracts';
 import { adoptDatabaseContext, changeDatabase, chooseDatabaseFile, getDatabase, isDesktop, normalizeError } from './bridge';
 import { DiscardDialog, InstructionsEditor } from './ProjectInstructions';
 import styles from './App.module.css';
+import { TaskDisplaySettings } from './TaskDisplaySettings';
 
 export type DatabaseSession = { database: DatabaseInfo; observed: DatabaseInfo | null; error: unknown; adopt: (database: DatabaseInfo) => Promise<void> };
 
@@ -124,6 +125,7 @@ export function ApplicationSettingsDialog({ open, onOpenChange, database, onChan
       <Dialog.Description className={styles.dialogDescription}>Выберите отдельную базу задач и настройте общий текст для AGENTS.md.</Dialog.Description>
       <button type="button" className={styles.closeButton} aria-label="Закрыть настройки приложения" disabled={busy} onClick={() => leave(() => onOpenChange(false))}><X size={18} /></button>
       <DatabaseSettings database={database} onChanged={onChanged} beforeSwitch={action => { if (dirty) setPending({ action: () => beforeSwitch(action) }); else beforeSwitch(action); }} onBusyChange={setDatabaseBusy} disabled={editorBusy} />
+      <TaskDisplaySettings disabled={busy} />
       <InstructionsEditor disabled={databaseBusy} onDirtyChange={setDirty} onBusyChange={setEditorBusy} />
     </Dialog.Content></Dialog.Portal></Dialog.Root>
     <DiscardDialog open={Boolean(pending)} onStay={() => setPending(null)} onDiscard={() => { const action = pending?.action; setPending(null); setDirty(false); action?.(); }} />

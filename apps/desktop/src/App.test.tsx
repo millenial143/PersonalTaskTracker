@@ -183,12 +183,14 @@ describe('P02 task interface', () => {
   it('restarts an expired pagination cursor without discarding the task draft', async () => {
     const first = task('Первая страница');
     api.listTasks.mockResolvedValueOnce({ tasks: [first], diagnostics: [], next_cursor: 'old-cursor' });
-    api.listTasks.mockRejectedValueOnce(apiError('CURSOR_EXPIRED', 'Список изменён агентом'));
+    let rejectPage: (reason: unknown) => void = () => {};
+    api.listTasks.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectPage = reject; }));
     taskViews = [task('Актуальный список')];
     const user = userEvent.setup(); mount(); await ready();
     const input = screen.getByRole('textbox', { name: 'Название задачи' });
     await user.type(input, 'Черновик');
-    await user.click(await screen.findByRole('button', { name: 'Загрузить ещё задачи' }));
+    await waitFor(() => expect(api.listTasks).toHaveBeenCalledTimes(2));
+    rejectPage(apiError('CURSOR_EXPIRED', 'Список изменён агентом'));
     await screen.findByRole('checkbox', { name: 'Завершить: Актуальный список' });
     expect(input).toHaveValue('Черновик');
     expect(api.listTasks.mock.calls[1][1]).toBe('old-cursor');
@@ -266,6 +268,7 @@ describe('Task card', () => {
     fireEvent.change(screen.getByLabelText('Дедлайн (необязательно)'), { target: { value: '2026-12-20' } });
     await user.click(screen.getByRole('button', { name: 'Сохранить изменения' }));
     await waitFor(() => expect(api.patchTask).toHaveBeenCalledWith(expect.objectContaining({ etag: 'etag-one' }), { description: 'Проверить результат', due: { kind: 'date', date: '2026-12-20' } }, expect.any(String)));
+    await user.click(await screen.findByRole('button', { name: 'Карточка' }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Убрать дедлайн' })).toBeEnabled());
     await user.click(screen.getByRole('button', { name: 'Убрать дедлайн' }));
     await user.click(screen.getByRole('button', { name: 'Сохранить изменения' }));
@@ -354,18 +357,18 @@ describe('Task card concurrency and drafts', () => {
     await user.selectOptions(screen.getByRole('combobox', { name: 'Родительская задача' }), '');
     await user.click(screen.getByRole('button', { name: 'Сохранить изменения' }));
     await waitFor(() => expect(api.patchTask.mock.calls[0][1]).toEqual({ parent_task_id: null }));
-    await user.click(screen.getByRole('button', { name: 'Назад к проекту' }));
     expect(await screen.findByRole('button', { name: 'Дочерняя' })).toBeVisible();
   });
 
-  it('keeps an open later-page card current when a save resets the project pages', async () => {
+  it('returns to the project after saving a later-page card and shows its saved value on reopening', async () => {
     const first = task('Первая'), later = task('Вторая страница'); taskViews = [first, later];
     api.listTasks.mockImplementation(async (_id: string, cursor?: string) => ({ tasks: structuredClone(cursor ? [taskViews[1]] : [taskViews[0]]), diagnostics: [], next_cursor: cursor ? null : 'next' }));
-    const user = userEvent.setup(); mount(); await ready(); await user.click(await screen.findByRole('button', { name: 'Загрузить ещё задачи' }));
+    const user = userEvent.setup(); mount(); await ready();
     await user.click(await screen.findByRole('button', { name: 'Вторая страница' }));
     await user.type(screen.getByRole('textbox', { name: 'Описание' }), 'Обновление');
     await user.click(screen.getByRole('button', { name: 'Сохранить изменения' }));
-    await screen.findByText('Изменения сохранены.');
+    await screen.findByRole('heading', { name: 'Личное', level: 1 });
+    await user.click(await screen.findByRole('button', { name: 'Вторая страница' }));
     expect(screen.queryByText('Задача изменилась вне карточки. Ваш черновик сохранён; при сохранении проверим версию.')).not.toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: 'Описание' })).toHaveValue('Обновление');
     expect(api.getTask).toHaveBeenCalledWith(personalId, later.task.id);
@@ -504,7 +507,7 @@ describe('Task page and user responsibility', () => {
     await user.click(screen.getByRole('button', { name: 'Сохранить изменения' }));
     await waitFor(() => expect(api.patchTask).toHaveBeenCalledTimes(1));
     expect(api.patchTask.mock.calls[0][1]).toEqual({ title: 'Новое название ещё' });
-    await screen.findByText('Изменения сохранены.');
+    await user.click(await screen.findByRole('button', { name: 'Новое название ещё' }));
     taskViews[0].availability = 'read_only';
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Редактировать название' })).not.toBeInTheDocument(), { timeout: 3500 });
     expect(screen.getByRole('heading', { name: 'Новое название ещё', level: 1 })).toBeVisible();
@@ -568,10 +571,9 @@ describe('Task page and user responsibility', () => {
     expect(checkbox).not.toBeChecked();
     await user.click(checkbox);
     await user.click(screen.getByRole('button', { name: 'Сохранить изменения' }));
-    await screen.findByText('Изменения сохранены.');
+    await screen.findByRole('heading', { name: 'Личное', level: 1 });
     expect(api.patchTask.mock.calls[0][1]).toEqual({ extensions: { custom: { keep: 7 }, 'ltt.requires_user': true } });
     expect(taskViews[0].task.status).toBe('todo');
-    await user.click(screen.getByRole('button', { name: 'Назад к проекту' }));
     const taskLink = await screen.findByRole('button', { name: 'Отнести документы Для пользователя' });
     expect(within(taskLink).getByText('Для пользователя')).toBeVisible();
     await user.click(taskLink);
@@ -655,7 +657,7 @@ describe('Project task order and row interaction', () => {
   });
   it('persists a relative drop in a partial page, renumbers confirmed order, and suppresses the drop click', async () => {
     const first = task('Первая'), second = task('Вторая'), unloaded = task('Не загружена'); taskViews = [first, second, unloaded];
-    api.listTasks.mockImplementation(async () => ({ tasks: structuredClone(taskViews.slice(0, 2)), diagnostics: [], next_cursor: 'more', order_etag: 'order-one' }));
+    api.listTasks.mockImplementation(async (_project: string, cursor?: string) => cursor ? new Promise(() => {}) : ({ tasks: structuredClone(taskViews.slice(0, 2)), diagnostics: [], next_cursor: 'more', order_etag: 'order-one' }));
     mount(); await ready();
     drop('Первая', 'Вторая', 'after');
     fireEvent.click(row('Вторая'));

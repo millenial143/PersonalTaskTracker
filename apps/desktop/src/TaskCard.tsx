@@ -125,10 +125,11 @@ export function TaskCard({ view, views, canWrite, projectUnavailable = false, ha
   }, [dirty, hasChildDraft, busy, detail.data, base.etag]);
   function submitSave(event?: FormEvent) {
     event?.preventDefault();
-    if (!dirty || !valid || busy || !writable) return;
+    if (!dirty || !valid || busy || !writable || hasChildDraft) return;
     const key = JSON.stringify([base.etag, patch]);
     const requestId = attempts.current.get(key) ?? crypto.randomUUID();
     attempts.current.set(key, requestId);
+    afterSave.current ??= { action: () => onNavigate(null) };
     setNotice(''); save.mutate({ snapshot: base, changes: patch, requestId });
   }
   function requestLeave(action: () => void) {
@@ -228,7 +229,8 @@ export function TaskCard({ view, views, canWrite, projectUnavailable = false, ha
               save.reset(); setNotice('Черновик перенесён на актуальную версию. Проверьте поля и сохраните.');
             }}>Применить мой черновик к актуальной версии</button>
           </>}</div>}
-          <div className={styles.dialogActions}><button type="submit" className={styles.primary} disabled={!dirty || !valid || busy || !writable}>{save.isPending ? 'Сохраняем…' : 'Сохранить изменения'}</button></div>
+          {hasChildDraft && <p className={styles.agentHint}>Перед сохранением добавьте подзадачу либо очистите её черновик.</p>}
+          <div className={styles.dialogActions}><button type="submit" className={styles.primary} disabled={!dirty || !valid || busy || !writable || hasChildDraft}>{save.isPending ? 'Сохраняем…' : 'Сохранить изменения'}</button></div>
         </form>
         <section className={styles.subtasks} aria-labelledby="subtasks-heading">
           <h3 id="subtasks-heading">Подзадачи ({children.length}{hasMore ? '+' : ''})</h3>

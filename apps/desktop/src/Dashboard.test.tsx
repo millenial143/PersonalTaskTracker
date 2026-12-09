@@ -70,7 +70,7 @@ describe('P04 common task overview', () => {
     expect(screen.getByRole('textbox', { name: 'Описание' })).toHaveValue('Мой черновик');
     await user.click(screen.getByRole('button', { name: 'Сохранить изменения' }));
     await waitFor(() => expect(api.patchTask).toHaveBeenCalled());
-    await user.click(screen.getByRole('button', { name: 'Назад: Сегодня' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Сегодня' })).toBeVisible();
     await screen.findByRole('button', { name: 'Работа проекта' });
     expect(api.getDashboard.mock.calls.length).toBeGreaterThan(1);
   });
@@ -87,7 +87,7 @@ describe('P04 common task overview', () => {
   });
   it('merges section pagination without duplicates and shows partial diagnostics', async () => {
     api.getDashboard.mockImplementation(async (query: DashboardQuery) => query.cursor ? dashboard([tasks[1]]) : { ...dashboard([tasks[0]]), next_cursor: 'page-two', partial: true, diagnostics: [{ code: 'IO_ERROR', message: 'Диск недоступен', path: '/tmp/offline' }] });
-    const user = userEvent.setup(); mount(); await user.click(await screen.findByRole('button', { name: 'Загрузить ещё задачи' }));
+    const user = userEvent.setup(); mount(); await user.click(await screen.findByRole('button', { name: 'Загрузить следующие задачи' }));
     await screen.findByRole('button', { name: 'Работа проекта' });
     expect(screen.getAllByRole('heading', { name: 'В работе' })).toHaveLength(1);
     expect(screen.getByText(/Показана доступная часть/)).toBeVisible();
@@ -113,7 +113,7 @@ describe('P04 common task overview', () => {
     await user.click(screen.getByRole('checkbox', { name: 'Архивные проекты' }));
     await user.click(screen.getByRole('button', { name: 'Предстоящие' }));
     expect(await screen.findByRole('heading', { name: /2 января 2030/ })).toBeVisible();
-    expect(api.getDashboard).toHaveBeenLastCalledWith({ view: 'upcoming', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, limit: 100 });
+    expect(api.getDashboard).toHaveBeenLastCalledWith({ view: 'upcoming', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, limit: 20 });
     expect(screen.queryByRole('checkbox', { name: 'Архивные проекты' })).not.toBeInTheDocument();
   });
   it('does not claim there are no tasks when every result is unavailable', async () => {

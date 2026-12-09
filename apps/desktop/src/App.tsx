@@ -12,7 +12,8 @@ import { AgentSettingsDialog } from './AgentSettings';
 import { ProjectTree } from './ProjectTree';
 import { TaskCard, type TaskCardHandle } from './TaskCard';
 import { useProjectTasks } from './taskQueries';
-import { projectRootTasks, TaskList, type Placement } from './TaskList';
+import { useTaskPageSize } from './TaskDisplaySettings';
+import { completedNewestFirst, projectRootTasks, TaskList, type Placement } from './TaskList';
 import { DashboardView, overviewNames, type Overview, type OverviewFilters } from './DashboardView';
 import { ApplicationSettingsDialog, DatabaseWorkspace, type DatabaseSession } from './DatabaseSettings';
 import { DiscardDialog, ProjectInstructions } from './ProjectInstructions';
@@ -44,6 +45,8 @@ export function Tracker({ databaseSession }: { databaseSession?: DatabaseSession
   const [notice, setNotice] = useState('');
   const [recentCreated, setRecentCreated] = useState<TaskView | null>(null);
   const [completedOpen, setCompletedOpen] = useState(false);
+  const pageSize = useTaskPageSize();
+  const [visiblePages, setVisiblePages] = useState({ key: '', active: 1, completed: 1 });
   const [connectOpen, setConnectOpen] = useState(false);
   const [agentOpen, setAgentOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -76,7 +79,20 @@ export function Tracker({ databaseSession }: { databaseSession?: DatabaseSession
   const views = useMemo(() => tasks.data?.pages.flatMap(page => page.tasks) ?? [], [tasks.data]);
   const roots = projectRootTasks(views, Boolean(tasks.data) && !tasks.hasNextPage && !tasks.error);
   const active = roots.filter(view => !['done', 'canceled'].includes(view.task.status));
-  const completed = roots.filter(view => ['done', 'canceled'].includes(view.task.status));
+  const completed = completedNewestFirst(roots.filter(view => ['done', 'canceled'].includes(view.task.status)));
+  const pageKey = `${projectId}:${pageSize}`;
+  const pages = visiblePages.key === pageKey ? visiblePages : { key: pageKey, active: 1, completed: 1 };
+  const activeLimit = pages.active * pageSize;
+  const completedLimit = pages.completed * pageSize;
+  const completeProject = Boolean(tasks.data) && !tasks.hasNextPage && !tasks.error;
+  // Fill the visible root quota even when raw pages contain only subtasks.
+  // Completed order is global, so wait for all pages before showing that section.
+  useEffect(() => {
+    if (!overview && !openedTask && tasks.hasNextPage && !tasks.isFetching && !tasks.error && (completedOpen || active.length <= activeLimit)) void tasks.fetchNextPage();
+  }, [overview, openedTask, completedOpen, active.length, activeLimit, tasks.hasNextPage, tasks.isFetching, tasks.error, tasks.fetchNextPage]);
+  function showNext(section: 'active' | 'completed') {
+    setVisiblePages({ ...pages, [section]: pages[section] + 1 });
+  }
   const canWrite = creationProject?.availability === 'available' && !creationProject.project?.archived_at;
   const pageOrderEtag = tasks.data?.pages[0]?.order_etag ?? null;
   const orderEtag = !tasks.error && tasks.data?.pages.every(page => page.order_etag === pageOrderEtag) ? pageOrderEtag : null;
@@ -265,13 +281,20 @@ export function Tracker({ databaseSession }: { databaseSession?: DatabaseSession
         <p id="task-order-help" className={styles.agentHint}>Порядок: перетащите за ⋮⋮ или нажмите Alt + ↑ / ↓ на этой кнопке. Номер показывает позицию в проекте.</p>
         <section aria-labelledby="active-heading" className={styles.taskSection}>
           <div className={styles.sectionHeading}><h2 id="active-heading">Нужно сделать</h2><span className={styles.count}>{active.length}</span></div>
-          {tasks.isPending ? <p role="status" className={styles.loading}>Загружаем задачи…</p> : active.length === 0 && !tasks.error ? <div className={styles.empty}><div className={styles.emptyIcon}><Check size={25} /></div><h3>{tasks.hasNextPage ? 'На загруженных страницах нет открытых задач верхнего уровня' : completed.length ? 'Все задачи верхнего уровня завершены' : 'Пока нет задач'}</h3><p>{tasks.hasNextPage ? 'Загрузите ещё задачи. Подзадачи находятся в карточках родителей.' : completed.length ? 'Подзадачи доступны в карточках родителей.' : 'Добавьте первую задачу в строке выше.'}</p></div> : <TaskList key={`${projectId}-active`} views={active} startNumber={1} label="Открытые задачи" disabled={writing || !canWrite} openingDisabled={writing} orderEtag={orderEtag} onToggle={toggle} onOpen={openTask} onMove={moveTask} />}
+          {tasks.isPending ? <p role="status" className={styles.loading}>Загружаем задачи…</p> : active.length === 0 && !tasks.error ? <div className={styles.empty}><div className={styles.emptyIcon}><Check size={25} /></div><h3>{tasks.hasNextPage ? 'На загруженных страницах нет открытых задач верхнего уровня' : completed.length ? 'Все задачи верхнего уровня завершены' : 'Пока нет задач'}</h3><p>{tasks.hasNextPage ? 'Загрузите ещё задачи. Подзадачи находятся в карточках родителей.' : completed.length ? 'Подзадачи доступны в карточках родителей.' : 'Добавьте первую задачу в строке выше.'}</p></div> : <TaskList key={`${projectId}-active`} views={active.slice(0, activeLimit)} startNumber={1} label="Открытые задачи" disabled={writing || !canWrite} openingDisabled={writing} orderEtag={orderEtag} onToggle={toggle} onOpen={openTask} onMove={moveTask} />}
+          {(active.length > activeLimit || tasks.hasNextPage) && <button type="button" className={styles.secondary} disabled={tasks.isFetchingNextPage || Boolean(tasks.error)} onClick={() => showNext('active')}>{tasks.isFetchingNextPage ? 'Загружаем…' : 'Загрузить следующие открытые задачи'}</button>}
         </section>
         <Collapsible.Root open={completedOpen} onOpenChange={setCompletedOpen} className={styles.completed}>
           <Collapsible.Trigger className={styles.completedTrigger}><ChevronDown size={16} className={completedOpen ? '' : styles.chevronClosed} />Завершённые ({completed.length})</Collapsible.Trigger>
-          <Collapsible.Content><TaskList key={`${projectId}-completed`} views={completed} startNumber={active.length + 1} label="Завершённые задачи" disabled={writing || !canWrite} openingDisabled={writing} orderEtag={orderEtag} onToggle={toggle} onOpen={openTask} onMove={moveTask} />{completed.length === 0 && <p className={styles.completedEmpty}>Завершённые задачи появятся здесь.</p>}</Collapsible.Content>
+          <Collapsible.Content>
+            <p className={styles.agentHint}>Сначала недавно завершённые.</p>
+            {!completeProject ? <p role="status" className={styles.loading}>{tasks.error ? 'Не удалось загрузить все завершённые задачи. Обновите список.' : 'Загружаем завершённые задачи…'}</p> : <>
+              <TaskList key={`${projectId}-completed`} views={completed.slice(0, completedLimit)} startNumber={active.length + 1} label="Завершённые задачи" disabled={writing || !canWrite} openingDisabled={writing} orderEtag={null} onToggle={toggle} onOpen={openTask} onMove={moveTask} />
+              {completed.length === 0 && <p className={styles.completedEmpty}>Завершённые задачи появятся здесь.</p>}
+              {completed.length > completedLimit && <button type="button" className={styles.secondary} onClick={() => showNext('completed')}>Загрузить следующие завершённые задачи</button>}
+            </>}
+          </Collapsible.Content>
         </Collapsible.Root>
-        {tasks.hasNextPage && <button type="button" className={styles.secondary} disabled={tasks.isFetchingNextPage} onClick={() => void tasks.fetchNextPage()}>{tasks.isFetchingNextPage ? 'Загружаем…' : 'Загрузить ещё задачи'}</button>}
         {diagnostics.length > 0 && <details className={styles.warning}><summary>Проблемы файлов ({diagnostics.length})</summary><p>Доступные задачи показаны; файлы с ошибками не изменяются.</p><ul className={styles.diagnostics}>{diagnostics.map(item => <li key={`${item.path}:${item.code}:${item.message}`}><code>{item.path}</code><p>{item.message}</p></li>)}</ul></details>}
         <footer className={styles.projectFooter}><Folder size={14} /><span title={selected?.canonical_path}>{selected?.canonical_path}</span><span className={styles.shortcut}>Ctrl + N — новая задача</span></footer>
         </>}
