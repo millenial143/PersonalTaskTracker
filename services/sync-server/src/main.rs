@@ -1,4 +1,4 @@
-use ltt_sync_server::{Models, State, api, store, worker};
+use ltt_sync_server::{State, api, store, worker};
 use std::{env, path::PathBuf};
 #[tokio::main]
 async fn main() {
@@ -9,17 +9,15 @@ async fn main() {
 }
 async fn run() -> ltt_sync_server::Result<()> {
     let root = PathBuf::from(env::var("LTT_SERVER_DATA").unwrap_or("./server-data".into()));
-    let models = match (env::var("LTT_ASR_URL"), env::var("LTT_LLM_URL")) {
-        (Ok(asr_url), Ok(llm_url)) => Some(Models {
-            asr_url,
-            llm_url,
-            asr_key: env::var("LTT_ASR_KEY").unwrap_or_default(),
-            llm_key: env::var("LTT_LLM_KEY").unwrap_or_default(),
-        }),
-        _ => None,
+    let args: Vec<_> = env::args().skip(1).collect();
+    // Administrative commands remain usable even if processing settings are invalid.
+    let serving = args.first().map(String::as_str).unwrap_or("serve") == "serve";
+    let models = if serving {
+        ltt_sync_server::processing::from_environment()?
+    } else {
+        None
     };
     let state = State::open(root, models)?;
-    let args: Vec<_> = env::args().skip(1).collect();
     match args.first().map(String::as_str).unwrap_or("serve") {
         "init" => {
             println!("{}", store::info(&*state.lock()?)?);

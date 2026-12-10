@@ -4,7 +4,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import secrets
 import stat
 import uuid
 import re
@@ -55,7 +54,8 @@ def init():
     OPERATOR.chmod(0o700)
     secure(OPERATOR, 0o700)
     if not ENV.exists():
-        private_file(ENV, (f"LTT_ASR_KEY={secrets.token_urlsafe(32)}\nLTT_LLM_KEY={secrets.token_urlsafe(32)}\n"
+        private_file(ENV, ("LTT_ASR_URL=\nLTT_ASR_KEY=\nLTT_LLM_URL=\nLTT_LLM_KEY=\n"
+                           "LTT_PROCESSING_ALLOW_HTTP=false\nLTT_PROCESSING_CA_FILE=\n"
                            "LTT_TLS_ADDRESS=localhost\nLTT_TLS_BIND=127.0.0.1\nLTT_TLS_PORT=18443\nLTT_HTTP_PORT=18080\nLTT_DEV_HTTP_PORT=18766\n").encode())
     secure(ENV, 0o600)
     print(f"Private operator settings: {ENV}")
@@ -182,9 +182,9 @@ def main():
     for command in ("init", "down", "status", "ca", "fixture", "check", "check-asr", "asr-check", "info"):
         commands.add_parser(command)
     build = commands.add_parser("build")
-    build.add_argument("services", nargs="*", choices=("sync", "whisper", "llm"))
+    build.add_argument("services", nargs="*", choices=("sync",))
     up = commands.add_parser("up")
-    up.add_argument("services", nargs="*", choices=("sync", "whisper", "llm", "caddy"))
+    up.add_argument("services", nargs="*", choices=("sync", "caddy"))
     ports = commands.add_parser("ports")
     ports.add_argument("--https", type=int)
     ports.add_argument("--http", type=int)
@@ -216,7 +216,8 @@ def main():
     elif args.command == "revoke": run(compose("run", "--rm", "--no-deps", "--pull", "never", "sync", "revoke", args.device_id))
     elif args.command == "ca": export_ca()
     elif args.command == "fixture": fixture()
-    elif args.command == "asr-check": asr_check()
+    elif args.command == "asr-check":
+        raise RuntimeError("Whisper is deployed on the processing machine; run its checks there")
     elif args.command == "check-asr":
         python = ROOT / ".cache/mobile-tools/services-venv/bin/python"
         if not python.exists():

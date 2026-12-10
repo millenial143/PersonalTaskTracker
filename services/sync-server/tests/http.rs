@@ -284,6 +284,7 @@ async fn durable_stages_task_once_and_diary_conflict() {
         asr_key: "test".into(),
         llm_url: url,
         llm_key: "test".into(),
+        ca_pem: None,
     }))
     .await;
     let id = Uuid::new_v4();
@@ -410,6 +411,7 @@ async fn bounded_model_stream_and_long_transcript_are_safe() {
         asr_key: "test".into(),
         llm_url: url,
         llm_key: "test".into(),
+        ca_pem: None,
     }))
     .await;
     let id = Uuid::new_v4();
@@ -444,6 +446,7 @@ async fn bounded_model_stream_and_long_transcript_are_safe() {
         asr_key: "test".into(),
         llm_url: url,
         llm_key: "test".into(),
+        ca_pem: None,
     }))
     .await;
     let id = Uuid::new_v4();
@@ -460,4 +463,56 @@ async fn bounded_model_stream_and_long_transcript_are_safe() {
     assert_eq!(value["error"]["code"], "TRANSCRIPT_TOO_LARGE");
     assert_eq!(value["transcript"], expected);
     server.abort();
+}
+
+#[tokio::test]
+async fn api_documentation_is_public_and_data_remains_protected() {
+    let h = harness(None).await;
+    for path in ["/docs", "/docs/"] {
+        let response = client()
+            .get(format!("{}{path}", h.base))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(
+            response.headers()["content-type"]
+                .to_str()
+                .unwrap()
+                .starts_with("text/html")
+        );
+        let html = response.text().await.unwrap();
+        assert!(html.contains("/openapi.json"));
+        assert!(!html.contains(&h.key));
+        assert!(!html.contains(&h.database.to_string()));
+    }
+    let response = client()
+        .get(format!("{}/openapi.json", h.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        response.headers()["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("application/json")
+    );
+    let spec: Value = response.json().await.unwrap();
+    assert_eq!(spec["openapi"], "3.0.3");
+    assert!(spec["paths"]["/v1/sync"]["post"].is_object());
+    assert!(spec["components"]["schemas"]["Task"].is_object());
+    let serialized = serde_json::to_string(&spec).unwrap();
+    assert!(!serialized.contains(&h.key));
+    assert!(!serialized.contains(&h.database.to_string()));
+    let response = client()
+        .get(format!("{}/v1/snapshot", h.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["error"]["code"],
+        "UNAUTHORIZED"
+    );
 }

@@ -1,0 +1,2086 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Local Task Tracker Sync API",
+    "version": "1.0.0",
+    "description": "Standalone synchronization service. Device keys are issued/revoked only by the local container CLI; there is no public admin API. All external traffic uses HTTPS. Every data operation requires a revocable Bearer device key. /health, /docs and /openapi.json are public technical information. The server stores data and its durable queue; remote Whisper and LLM are optional, separate services. Revisions/CAS and stable recording IDs avoid overwriting concurrent edits or duplicating tasks. Integer revisions are positive signed 64-bit values (base_revision may be zero). Dates are RFC3339 timestamps; created recordings retain the exact supplied timestamp representation for repeat matching. Limits are byte limits for UTF-8."
+  },
+  "servers": [
+    {
+      "url": "/",
+      "description": "Current server origin"
+    }
+  ],
+  "tags": [
+    {
+      "name": "Service"
+    },
+    {
+      "name": "Projects"
+    },
+    {
+      "name": "Database"
+    },
+    {
+      "name": "Recordings"
+    },
+    {
+      "name": "Diary"
+    }
+  ],
+  "security": [
+    {
+      "deviceKey": []
+    }
+  ],
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": [
+          "Service"
+        ],
+        "summary": "Health",
+        "description": "Process/HTTP health only. It does not probe model availability.",
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
+    "/v1/info": {
+      "get": {
+        "tags": [
+          "Service"
+        ],
+        "summary": "Server and database identity",
+        "description": "Before the first desktop sync database_id and personal_project_id are null.\n\nRole: desktop or mobile.",
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Info"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or revoked device key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key role cannot access this operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Temporary storage or I/O failure; retryable=true.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "deviceKey": []
+          }
+        ]
+      }
+    },
+    "/v1/projects": {
+      "get": {
+        "tags": [
+          "Projects"
+        ],
+        "summary": "Selectable project catalog",
+        "description": "Excludes personal, archived and physically deleted projects. No local filesystem paths are returned.\n\nRole: desktop or mobile.",
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Projects"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or revoked device key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key role cannot access this operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Temporary storage or I/O failure; retryable=true.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "deviceKey": []
+          }
+        ]
+      }
+    },
+    "/v1/snapshot": {
+      "get": {
+        "tags": [
+          "Database"
+        ],
+        "summary": "Full database snapshot",
+        "description": "Full logical record snapshot, including tombstones. Maximum 64 MiB / 50000 records. Missing records do not imply deletion. Local device paths and secrets are excluded.\n\nRole: desktop only.",
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Snapshot"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or revoked device key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key role cannot access this operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body, record count or response limit exceeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Malformed JSON, query, UUID or invalid data; request not committed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Temporary storage or I/O failure; retryable=true.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "deviceKey": []
+          }
+        ]
+      }
+    },
+    "/v1/sync": {
+      "post": {
+        "tags": [
+          "Database"
+        ],
+        "summary": "Apply record changes with CAS",
+        "description": "At most 64 MiB JSON / 50000 changes. First valid sync adopts database_id and personal_project_id, and must include the personal Project record. base_revision=0 creates a new record. Changes and receipt commit in one transaction. CAS conflicts are returned inside a 200 response; they do not overwrite current values. Invalid data/reference graphs roll back the whole request. Same current value may be accepted without a new revision. Repeat identical request_id + body after lost response; a changed body under the same ID returns 409 IDEMPOTENCY_MISMATCH. Server record revision differs from Task.revision.\n\nRole: desktop only.",
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncResult"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or revoked device key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key role cannot access this operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict, database identity mismatch or changed idempotency request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body, record count or response limit exceeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Malformed JSON, query, UUID or invalid data; request not committed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Temporary storage or I/O failure; retryable=true.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "deviceKey": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SyncRequest"
+              },
+              "example": {
+                "request_id": "00000000-0000-4000-8000-000000000001",
+                "database_id": "00000000-0000-4000-8000-000000000002",
+                "personal_project_id": "00000000-0000-4000-8000-000000000003",
+                "changes": [
+                  {
+                    "kind": "template",
+                    "id": "global",
+                    "base_revision": 0,
+                    "value": {
+                      "text": "Project agent instructions"
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          "description": "Example assumes this database is already initialized with its personal Project record; an initial sync must also contain that project."
+        }
+      }
+    },
+    "/v1/recordings/{id}": {
+      "get": {
+        "tags": [
+          "Recordings"
+        ],
+        "summary": "Get recording state and result",
+        "description": "Polling is independent of upload acknowledgment. A durable ACK permits clearing the local MP3, not assuming processing is finished. Without configured processors accepted recordings remain queued.\n\nRole: desktop or mobile.",
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingResult"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or revoked device key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key role cannot access this operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Record not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Malformed JSON, query, UUID or invalid data; request not committed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Temporary storage or I/O failure; retryable=true.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "deviceKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Stable UUID."
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "Recordings"
+        ],
+        "summary": "Upload an MP3 with a stable recording ID",
+        "description": "Raw MP3, not multipart/base64. Maximum 128 MiB; processor supports up to 2 hours. For task, project_id is required and must be an available nonpersonal project. For diary project_id must be absent. Audio is fsynced and metadata committed before ACK. Same ID, bytes/hash and metadata returns 200; different metadata or content returns 409 RECORDING_MISMATCH. A new task recording publishes at most one task. Do not change project after an ambiguous timeout; GET or repeat identical PUT first.\n\nRole: desktop or mobile.",
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingResult"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or revoked device key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key role cannot access this operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict, database identity mismatch or changed idempotency request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body, record count or response limit exceeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Malformed JSON, query, UUID or invalid data; request not committed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Temporary storage or I/O failure; retryable=true.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "New recording durably accepted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingResult"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "deviceKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Stable UUID."
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "task",
+                "diary"
+              ]
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Required for task; absent for diary."
+          },
+          {
+            "name": "X-Audio-SHA256",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          },
+          {
+            "name": "X-Created-At",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "audio/mpeg": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/recordings/{id}/retry": {
+      "post": {
+        "tags": [
+          "Recordings"
+        ],
+        "summary": "Retry a failed processing stage",
+        "description": "Uses a durable request_id receipt. Resets failed jobs to the retained stage (ASR or LLM) without discarding audio/transcript. Other states are returned unchanged. Reuse identical request_id after a lost response.\n\nRole: desktop or mobile.",
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingResult"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or revoked device key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key role cannot access this operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Record not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict, database identity mismatch or changed idempotency request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body, record count or response limit exceeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Malformed JSON, query, UUID or invalid data; request not committed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Temporary storage or I/O failure; retryable=true.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "deviceKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Stable UUID."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetryRequest"
+              },
+              "example": {
+                "request_id": "00000000-0000-4000-8000-000000000004"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/diary/files": {
+      "get": {
+        "tags": [
+          "Diary"
+        ],
+        "summary": "List managed diary files",
+        "description": "Includes tombstones. A ready diary recording produces transcript and processed documents with stable file IDs.\n\nRole: desktop only.",
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiaryList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or revoked device key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key role cannot access this operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Temporary storage or I/O failure; retryable=true.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "deviceKey": []
+          }
+        ]
+      }
+    },
+    "/v1/diary/files/{id}": {
+      "get": {
+        "tags": [
+          "Diary"
+        ],
+        "summary": "Download a managed diary document",
+        "description": "Canonical text is retained in SQLite; the on-disk mirror is repaired if it differs. No arbitrary filesystem paths are accepted. Deleted files have text=null.\n\nRole: desktop only.",
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiaryDocument"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or revoked device key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key role cannot access this operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Record not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Malformed JSON, query, UUID or invalid data; request not committed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Temporary storage or I/O failure; retryable=true.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "deviceKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Stable UUID."
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "Diary"
+        ],
+        "summary": "Edit, rename or tombstone a diary document",
+        "description": "Only existing files can be changed. 64 MiB JSON envelope, text at most 4 MiB UTF-8. Text starts with YAML frontmatter containing exactly one ltt_file_id matching the path UUID. base_revision must match. Rename preserves ID; deletion uses deleted=true,text=null and keeps history/audio/original recording transcript. FILE_CONFLICT returns the current document at top-level current; NAME_CONFLICT indicates another active file with this name. Repeating an identical request_id/body returns its committed response.\n\nRole: desktop only.",
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiaryDocument"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid or revoked device key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key role cannot access this operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Record not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "FILE_CONFLICT includes top-level current. NAME_CONFLICT and IDEMPOTENCY_MISMATCH use the ordinary error envelope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    },
+                    {
+                      "$ref": "#/components/schemas/FileConflict"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body, record count or response limit exceeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Malformed JSON, query, UUID or invalid data; request not committed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Temporary storage or I/O failure; retryable=true.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "deviceKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Stable UUID."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiaryChange"
+              },
+              "example": {
+                "request_id": "00000000-0000-4000-8000-000000000005",
+                "base_revision": 1,
+                "name": "note.md",
+                "text": "---\nltt_file_id: 00000000-0000-4000-8000-000000000006\n---\n\nEdited note.",
+                "deleted": false
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "deviceKey": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Per-device key issued by container CLI, role desktop or mobile. Never put keys in URLs."
+      }
+    },
+    "schemas": {
+      "ErrorDetail": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "retryable": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "retryable"
+        ]
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorDetail"
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "Health": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok"
+            ]
+          },
+          "service": {
+            "type": "string",
+            "enum": [
+              "ltt-sync"
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "service"
+        ]
+      },
+      "Info": {
+        "type": "object",
+        "properties": {
+          "api_version": {
+            "type": "integer",
+            "enum": [
+              1
+            ]
+          },
+          "server_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "database_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "personal_project_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          }
+        },
+        "required": [
+          "api_version",
+          "server_id",
+          "database_id",
+          "personal_project_id"
+        ]
+      },
+      "Project": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": "integer",
+            "enum": [
+              1
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "Trimmed project name."
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 4000
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "archived_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9223372036854775807
+          }
+        },
+        "required": [
+          "schema_version",
+          "id",
+          "name",
+          "description",
+          "created_at",
+          "updated_at",
+          "archived_at",
+          "revision"
+        ],
+        "additionalProperties": false
+      },
+      "ProjectEntry": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "parent_project_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "description",
+          "parent_project_id"
+        ]
+      },
+      "Projects": {
+        "type": "object",
+        "properties": {
+          "database_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "projects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProjectEntry"
+            }
+          }
+        },
+        "required": [
+          "database_id",
+          "projects"
+        ]
+      },
+      "DueDate": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "date"
+            ]
+          },
+          "date": {
+            "type": "string",
+            "format": "date"
+          }
+        },
+        "required": [
+          "kind",
+          "date"
+        ],
+        "additionalProperties": false
+      },
+      "DueDatetime": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "datetime"
+            ]
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "timezone": {
+            "type": "string",
+            "description": "IANA timezone, e.g. Asia/Yekaterinburg"
+          }
+        },
+        "required": [
+          "kind",
+          "at",
+          "timezone"
+        ],
+        "additionalProperties": false
+      },
+      "Due": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/DueDate"
+          },
+          {
+            "$ref": "#/components/schemas/DueDatetime"
+          }
+        ]
+      },
+      "ChecklistItem": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "done": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "text",
+          "done"
+        ],
+        "additionalProperties": false
+      },
+      "FileLink": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "label"
+        ],
+        "additionalProperties": false
+      },
+      "CalendarSource": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "calendar_rule"
+            ]
+          },
+          "key": {
+            "type": "string"
+          },
+          "source_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "rule_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "uid": {
+            "type": "string"
+          },
+          "occurrence_key": {
+            "type": "string"
+          },
+          "start": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "end": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "sync_state": {
+            "type": "string"
+          },
+          "managed_fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "last_applied_fields": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "last_applied_content_hash": {
+            "type": "string"
+          },
+          "detached": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind",
+          "key",
+          "source_id",
+          "rule_id",
+          "uid",
+          "occurrence_key",
+          "start",
+          "end",
+          "timezone",
+          "sync_state",
+          "managed_fields",
+          "last_applied_fields",
+          "last_applied_content_hash",
+          "detached"
+        ],
+        "additionalProperties": false
+      },
+      "Null": {
+        "type": "object",
+        "nullable": true,
+        "enum": [
+          null
+        ],
+        "description": "JSON null."
+      },
+      "Task": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "type": "integer",
+            "enum": [
+              2
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "parent_task_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 300,
+            "minLength": 1,
+            "description": "Trimmed, nonempty title, up to 300 Unicode characters."
+          },
+          "description": {
+            "type": "string",
+            "description": "Plain text, at most 65536 UTF-8 bytes."
+          },
+          "outcome": {
+            "type": "string",
+            "description": "Optional historical v2 field. Plain text, at most 65536 UTF-8 bytes."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "todo",
+              "doing",
+              "waiting",
+              "done",
+              "canceled"
+            ]
+          },
+          "priority": {
+            "type": "string",
+            "enum": [
+              "none",
+              "low",
+              "medium",
+              "high"
+            ]
+          },
+          "planned_on": {
+            "type": "string",
+            "format": "date",
+            "nullable": true
+          },
+          "due": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Due"
+              },
+              {
+                "$ref": "#/components/schemas/Null"
+              }
+            ]
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40,
+              "description": "Trimmed; unique after Unicode case folding."
+            },
+            "maxItems": 20
+          },
+          "checklist": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChecklistItem"
+            },
+            "maxItems": 100
+          },
+          "file_links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileLink"
+            },
+            "maxItems": 20
+          },
+          "source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CalendarSource"
+              },
+              {
+                "$ref": "#/components/schemas/Null"
+              }
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "completed_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "deleted_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9223372036854775807
+          },
+          "extensions": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "required": [
+          "schema_version",
+          "id",
+          "project_id",
+          "parent_task_id",
+          "title",
+          "description",
+          "status",
+          "priority",
+          "planned_on",
+          "due",
+          "tags",
+          "checklist",
+          "file_links",
+          "source",
+          "created_at",
+          "updated_at",
+          "completed_at",
+          "deleted_at",
+          "revision",
+          "extensions"
+        ],
+        "additionalProperties": false,
+        "description": "Task DTO v2. UUIDv4, or UUIDv5 for calendar provenance. done requires completed_at; other statuses require completed_at=null. Entire JSON is limited to 256 KiB. Parent must be a task in the same project and cannot form a cycle."
+      },
+      "ProjectValue": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "$ref": "#/components/schemas/Project"
+          },
+          "parent_project_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          }
+        },
+        "required": [
+          "project",
+          "parent_project_id"
+        ]
+      },
+      "OrderValue": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "maxItems": 50000,
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "ids"
+        ]
+      },
+      "TemplateValue": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "At most 65536 UTF-8 bytes."
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "RecordValue": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ProjectValue"
+          },
+          {
+            "$ref": "#/components/schemas/Task"
+          },
+          {
+            "$ref": "#/components/schemas/OrderValue"
+          },
+          {
+            "$ref": "#/components/schemas/TemplateValue"
+          },
+          {
+            "$ref": "#/components/schemas/Null"
+          }
+        ],
+        "description": "Value matches kind. Null means a physical tombstone; task soft deletion uses Task.deleted_at."
+      },
+      "Record": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "project",
+              "task",
+              "order",
+              "template"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "maxLength": 80,
+            "description": "project/order: project UUID; task: projectUUID/taskUUID; template: global or project UUID."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9223372036854775807
+          },
+          "value": {
+            "$ref": "#/components/schemas/RecordValue"
+          },
+          "deleted": {
+            "type": "boolean",
+            "description": "Exactly true when value is null."
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "revision",
+          "value",
+          "deleted"
+        ],
+        "additionalProperties": false,
+        "description": "Record kind determines value and ID layout. project/order/template IDs are project UUIDs (global is also accepted for template); task IDs are projectUUID/taskUUID. References and hierarchy cycles are validated transactionally."
+      },
+      "Change": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "project",
+              "task",
+              "order",
+              "template"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "maxLength": 80,
+            "description": "project/order: project UUID; task: projectUUID/taskUUID; template: global or project UUID."
+          },
+          "base_revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9223372036854775807
+          },
+          "value": {
+            "$ref": "#/components/schemas/RecordValue"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "base_revision",
+          "value"
+        ],
+        "additionalProperties": false
+      },
+      "Snapshot": {
+        "type": "object",
+        "properties": {
+          "server_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "database_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "personal_project_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9223372036854775807
+          },
+          "records": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Record"
+            },
+            "maxItems": 50000
+          }
+        },
+        "required": [
+          "server_id",
+          "database_id",
+          "personal_project_id",
+          "revision",
+          "records"
+        ]
+      },
+      "SyncRequest": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "database_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "personal_project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Change"
+            },
+            "maxItems": 50000
+          }
+        },
+        "required": [
+          "request_id",
+          "database_id",
+          "personal_project_id",
+          "changes"
+        ],
+        "additionalProperties": false
+      },
+      "Applied": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "project",
+              "task",
+              "order",
+              "template"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "maxLength": 80,
+            "description": "project/order: project UUID; task: projectUUID/taskUUID; template: global or project UUID."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9223372036854775807
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "revision"
+        ]
+      },
+      "SyncConflict": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "project",
+              "task",
+              "order",
+              "template"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "maxLength": 80,
+            "description": "project/order: project UUID; task: projectUUID/taskUUID; template: global or project UUID."
+          },
+          "base_revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9223372036854775807
+          },
+          "incoming": {
+            "$ref": "#/components/schemas/RecordValue"
+          },
+          "current": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Record"
+              },
+              {
+                "$ref": "#/components/schemas/Null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "base_revision",
+          "incoming",
+          "current"
+        ]
+      },
+      "SyncResult": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Snapshot"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "applied": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Applied"
+                }
+              },
+              "conflicts": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/SyncConflict"
+                }
+              }
+            },
+            "required": [
+              "applied",
+              "conflicts"
+            ]
+          }
+        ]
+      },
+      "Recording": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "task",
+              "diary"
+            ]
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "audio_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "audio_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 134217728
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "transcribing",
+              "transcribed",
+              "processing",
+              "ready",
+              "failed"
+            ]
+          },
+          "transcript": {
+            "type": "string",
+            "nullable": true
+          },
+          "result_text": {
+            "type": "string",
+            "nullable": true
+          },
+          "task_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "Exposed only after ready, null before publication and for diary."
+          },
+          "error": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ErrorDetail"
+              },
+              {
+                "$ref": "#/components/schemas/Null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "project_id",
+          "created_at",
+          "audio_sha256",
+          "audio_bytes",
+          "state",
+          "transcript",
+          "result_text",
+          "task_id",
+          "error"
+        ]
+      },
+      "RecordingResult": {
+        "type": "object",
+        "properties": {
+          "recording": {
+            "$ref": "#/components/schemas/Recording"
+          }
+        },
+        "required": [
+          "recording"
+        ]
+      },
+      "RetryRequest": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "request_id"
+        ],
+        "additionalProperties": false
+      },
+      "DiaryMeta": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "recording_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "transcript",
+              "processed"
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "UTF-8 basename ending in .md; at most 180 bytes, no leading dot, slashes or control characters."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9223372036854775807
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "deleted": {
+            "type": "boolean"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "recording_id",
+          "kind",
+          "name",
+          "revision",
+          "sha256",
+          "deleted",
+          "updated_at"
+        ]
+      },
+      "DiaryDocument": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "$ref": "#/components/schemas/DiaryMeta"
+          },
+          "text": {
+            "type": "string",
+            "nullable": true,
+            "description": "At most 4 MiB UTF-8; includes YAML ltt_file_id matching file.id. Null for tombstone."
+          }
+        },
+        "required": [
+          "file",
+          "text"
+        ]
+      },
+      "DiaryList": {
+        "type": "object",
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DiaryMeta"
+            }
+          }
+        },
+        "required": [
+          "files"
+        ]
+      },
+      "DiaryChange": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "base_revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 9223372036854775807
+          },
+          "name": {
+            "type": "string",
+            "description": "UTF-8 basename ending in .md; at most 180 bytes, no leading dot, slashes or control characters."
+          },
+          "text": {
+            "type": "string",
+            "nullable": true,
+            "description": "At most 4 MiB UTF-8; includes YAML ltt_file_id matching file.id. Null for tombstone."
+          },
+          "deleted": {
+            "type": "boolean",
+            "description": "Exactly true when text is null."
+          }
+        },
+        "required": [
+          "request_id",
+          "base_revision",
+          "name",
+          "text",
+          "deleted"
+        ],
+        "additionalProperties": false
+      },
+      "FileConflict": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Error"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "current": {
+                "$ref": "#/components/schemas/DiaryDocument"
+              }
+            },
+            "required": [
+              "current"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

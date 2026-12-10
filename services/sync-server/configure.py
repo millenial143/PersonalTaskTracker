@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Generate a standalone sync deployment; never start Docker or install models."""
+from __future__ import annotations
+
+import argparse
+import getpass
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import ssl
+import sys
+import urllib.parse
+
+ROOT = Path(__file__).resolve().parent
+
+
+def ask(label: str, default: str) -> str:
+    return input(f"{label} [{default}]: ").strip() or default
+
+
+def origin(value: str, allow_http: bool) -> str:
+    value = value.strip().rstrip("/")
+    url = urllib.parse.urlsplit(value)
+    try:
+        port = url.port
+    except ValueError as error:
+        raise ValueError("Некорректный порт сервиса обработки") from error
+    if not url.hostname or url.username or url.password or url.query or url.fragment:
+        raise ValueError("URL обработки должен содержать схему, хост, порт и необязательный префикс пути")
+    loopback = url.hostname in {"localhost", "127.0.0.1", "::1"}
+    if url.scheme != "https" and not (url.scheme == "http" and (allow_http or loopback)):
+        raise ValueError("Для обработки требуется HTTPS; HTTP можно явно разрешить только для доверенной сети")
+    if port is not None and not 1 <= port <= 65535:
+        raise ValueError("Порт должен быть от 1 до 65535")
+    if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in value):
+        raise ValueError("URL не должен содержать пробелы или управляющие символы")
+    return value
+
+
+def server_address(value: str) -> str:
+    value = value.strip()
+    if value.startswith("[") and value.endswith("]"):
+        value = value[1:-1]
+    try:
+        ipaddress.ip_address(value)
+        return value
+    except ValueError:
+        if len(value) > 253 or not all(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label) for label in value.split(".")):
+            raise ValueError("Укажите домен или IP без протокола, пути и порта")
+        return value.lower()
+
+
+def token(value: str) -> str:
+    if not value or len(value.encode("utf-8")) > 4096 or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in value):
+        raise ValueError("Ключ обработки должен содержать 1–4096 символов без пробелов")
+    return value
+
+
+def write_new(path: Path, data: bytes, mode: int = 0o600) -> None:
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            os.fchmod(stream.fileno(), mode)
+            details = os.fstat(stream.fileno())
+            if details.st_uid != os.getuid() or stat.S_IMODE(details.st_mode) != mode:
+                raise ValueError(f"Файловая система должна поддерживать права {mode:o}: {path}. Перенесите папку на приватную файловую систему Linux")
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+
+
+def generate(args: argparse.Namespace) -> None:
+    directory = args.output.resolve()
+    if not directory.is_dir() or not (directory / "Dockerfile").is_file() or not (directory / "Cargo.toml").is_file():
+        raise ValueError("Запустите генератор в скопированной папке sync-server; --output должен указывать на эту самостоятельную папку")
+    for name in ("compose.yaml", ".env", "runtime.env", "Caddyfile", "processing-ca.pem"):
+        if (directory / name).exists() or (directory / name).is_symlink():
+            raise ValueError(f"{name} уже существует. Сохраните прежнюю конфигурацию перед повторной генерацией; файлы не перезаписываются")
+    if not args.non_interactive:
+        args.address = ask("Домен или IP сервера", args.address)
+        args.bind = ask("IP интерфейса для входящих соединений", args.bind)
+        args.https_port = int(ask("HTTPS-порт", str(args.https_port)))
+        args.tls = ask("Сертификат: internal (IP/локальная сеть) или public (публичный домен)", args.tls)
+        args.asr_url = ask("Whisper URL, пусто — без обработки", args.asr_url)
+        if args.asr_url:
+            args.llm_url = ask("LLM URL", args.llm_url)
+            if not args.llm_url:
+                raise ValueError("Для обработки нужен URL LLM")
+    address = server_address(args.address)
+    try:
+        ipaddress.ip_address(args.bind)
+    except ValueError as error:
+        raise ValueError("--bind должен быть IP-адресом интерфейса") from error
+    if args.tls not in {"internal", "public"}:
+        raise ValueError("Режим TLS: internal или public")
+    if not all(1 <= port <= 65535 for port in (args.https_port, args.http_port)):
+        raise ValueError("Порты должны быть от 1 до 65535")
+    if args.https_port == args.http_port:
+        raise ValueError("HTTP и HTTPS должны использовать разные порты")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,50}", args.project):
+        raise ValueError("Имя Compose-проекта: строчные латинские буквы, цифры, дефис или подчёркивание")
+    if args.tls == "public":
+        try:
+            ipaddress.ip_address(address)
+        except ValueError:
+            if address == "localhost":
+                raise ValueError("Для публичного сертификата нужен публичный домен")
+        else:
+            raise ValueError("В public-режиме укажите публичный домен; для IP используйте internal")
+    if bool(args.asr_url) != bool(args.llm_url):
+        raise ValueError("Укажите оба URL обработки либо оставьте оба пустыми")
+    asr_key = llm_key = ""
+    if args.asr_url:
+        args.asr_url = origin(args.asr_url, args.allow_processing_http)
+        args.llm_url = origin(args.llm_url, args.allow_processing_http)
+        if args.non_interactive:
+            asr_key, llm_key = os.environ.get("LTT_ASR_KEY", ""), os.environ.get("LTT_LLM_KEY", "")
+        else:
+            asr_key = getpass.getpass("Ключ Whisper (ввод скрыт): ")
+            llm_key = getpass.getpass("Ключ LLM (ввод скрыт): ")
+        asr_key, llm_key = token(asr_key), token(llm_key)
+    ca = None
+    if args.processing_ca:
+        if not args.asr_url:
+            raise ValueError("Дополнительный CA нужен только при подключённой обработке")
+        source = args.processing_ca
+        details = source.lstat()
+        if not stat.S_ISREG(details.st_mode) or details.st_size > 65536:
+            raise ValueError("CA должен быть обычным PEM-файлом не более 64 KiB")
+        ca = source.read_bytes()
+        if not ca or b"-----BEGIN CERTIFICATE-----" not in ca:
+            raise ValueError("Файл не содержит PEM-сертификат CA")
+        try:
+            ssl.create_default_context(cadata=ca.decode("ascii"))
+        except (UnicodeDecodeError, ssl.SSLError) as error:
+            raise ValueError("Некорректный PEM-сертификат CA обработки") from error
+    # format:raw preserves $, # and quotes in tokens. Nothing is interpolated.
+    values = {"LTT_ASR_URL": args.asr_url, "LTT_ASR_KEY": asr_key,
+              "LTT_LLM_URL": args.llm_url, "LTT_LLM_KEY": llm_key,
+              "LTT_PROCESSING_ALLOW_HTTP": str(args.allow_processing_http).lower(),
+              "LTT_PROCESSING_CA_FILE": "/config/processing-ca.pem" if ca else ""}
+    env = "".join(f"{key}={value}\n" for key, value in values.items()).encode()
+    sync = {"image": "ltt-sync-server:local", "build": {"context": ".", "dockerfile": "Dockerfile"},
+            "env_file": [{"path": "runtime.env", "format": "raw"}],
+            "volumes": ["sync-data:/data"], "read_only": True, "tmpfs": ["/tmp:size=32m"],
+            "cap_drop": ["ALL"], "security_opt": ["no-new-privileges:true"], "restart": "unless-stopped"}
+    if ca:
+        sync["volumes"].append("./processing-ca.pem:/config/processing-ca.pem:ro")
+    binding = f"[{args.bind}]" if ":" in args.bind else args.bind
+    caddy = {"image": "caddy:2.10.2-alpine", "ports": [f"{binding}:{args.https_port}:443"],
+             "volumes": ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddy-data:/data", "caddy-config:/config"],
+             "depends_on": {"sync": {"condition": "service_healthy"}}, "restart": "unless-stopped"}
+    if args.tls == "public":
+        caddy["ports"].append(f"{binding}:{args.http_port}:80")
+    host = f"[{address}]" if ":" in address else address
+    if args.tls == "internal":
+        caddyfile = f"{{\n    admin off\n    auto_https disable_redirects\n}}\n{host}:443 {{\n    tls internal\n    reverse_proxy sync:8000\n}}\n"
+    else:
+        caddyfile = f"{{\n    admin off\n}}\n{host} {{\n    reverse_proxy sync:8000\n}}\n"
+    compose = {"name": args.project, "services": {"sync": sync, "caddy": caddy},
+               "volumes": {"sync-data": {}, "caddy-data": {}, "caddy-config": {}}}
+    created = []
+    try:
+        for name, data, mode in [("runtime.env", env, 0o600), (".env", f"COMPOSE_PROJECT_NAME={args.project}\n".encode(), 0o600), ("compose.yaml", (json.dumps(compose, indent=2) + "\n").encode(), 0o600), ("Caddyfile", caddyfile.encode(), 0o644)]:
+            write_new(directory / name, data, mode)
+            created.append(directory / name)
+        if ca:
+            write_new(directory / "processing-ca.pem", ca, 0o644)
+            created.append(directory / "processing-ca.pem")
+        descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+    except BaseException:
+        for path in created:
+            path.unlink(missing_ok=True)
+        raise
+    print(f"Созданы compose.yaml, .env, runtime.env и Caddyfile в {directory}")
+    print("Запуск: docker compose up -d --build")
+    print(f"Адрес: https://{host}:{args.https_port}")
+    if args.tls == "internal":
+        print("Внутренний CA: экспортируйте публичный root.crt и добавьте его в настройки клиентов (см. README.md)")
+    if args.asr_url:
+        print("Обработка подключена; контейнеры Whisper/LLM на этой машине не запускаются")
+    else:
+        print("Режим только синхронизации: аудио сохраняется и ждёт подключения обработки")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, default=ROOT, help="Скопированная самостоятельная папка sync-server (по умолчанию папка скрипта)")
+    parser.add_argument("--non-interactive", action="store_true", help="Использовать аргументы; ключи обработки читать из LTT_ASR_KEY/LTT_LLM_KEY")
+    parser.add_argument("--address", default="localhost", help="Домен или IP сервера без протокола/порта")
+    parser.add_argument("--bind", default="127.0.0.1", help="IP интерфейса: 0.0.0.0 для внешнего доступа")
+    parser.add_argument("--https-port", type=int, default=18443)
+    parser.add_argument("--http-port", type=int, default=18080, help="HTTP-порт для public/ACME")
+    parser.add_argument("--project", default="ltt-sync", help="Стабильное имя Compose-проекта/томов")
+    parser.add_argument("--tls", choices=("internal", "public"), default="internal")
+    parser.add_argument("--asr-url", default="", help="Базовый HTTPS URL Whisper, без /v1/transcribe")
+    parser.add_argument("--llm-url", default="", help="Базовый HTTPS URL LLM, без /v1/process")
+    parser.add_argument("--allow-processing-http", action="store_true", help="Разрешить HTTP обработки в доверенной сети")
+    parser.add_argument("--processing-ca", type=Path, help="Дополнительный публичный CA сервисов обработки")
+    generate(parser.parse_args())
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, EOFError, KeyboardInterrupt) as error:
+        print(f"Ошибка настройки: {error}", file=sys.stderr)
+        raise SystemExit(1)

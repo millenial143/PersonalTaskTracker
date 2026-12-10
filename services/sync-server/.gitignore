@@ -1,0 +1,8 @@
+/compose.yaml
+/.env
+/Caddyfile
+/processing-ca.pem
+/desktop-key.json
+/mobile-key.json
+/server-data/
+/runtime.env

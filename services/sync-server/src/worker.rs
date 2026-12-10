@@ -224,16 +224,23 @@ pub async fn run_once(state: Shared) -> Result<bool> {
     let Some(models) = state.models.as_ref() else {
         return Ok(false);
     };
-    let Some(job) = claim(&state)? else {
-        return Ok(false);
-    };
-    let client = reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(7200))
         .connect_timeout(Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none())
+        .redirect(reqwest::redirect::Policy::none());
+    if let Some(pem) = &models.ca_pem {
+        builder = builder.add_root_certificate(
+            reqwest::Certificate::from_pem(pem)
+                .map_err(|_| Error::bad("Invalid processing CA certificate"))?,
+        );
+    }
+    let client = builder
         .build()
         .map_err(|_| Error::bad("HTTP client unavailable"))?;
+    let Some(job) = claim(&state)? else {
+        return Ok(false);
+    };
     if let Err(error) = process(&state, &client, models, &job).await {
         failed(&state, &job, error)?
     }

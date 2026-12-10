@@ -1,4 +1,5 @@
 pub mod api;
+pub mod processing;
 pub mod store;
 pub mod worker;
 
@@ -82,6 +83,7 @@ pub struct Models {
     pub asr_key: String,
     pub llm_url: String,
     pub llm_key: String,
+    pub ca_pem: Option<Vec<u8>>,
 }
 pub struct State {
     pub root: PathBuf,

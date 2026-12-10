@@ -1,0 +1,11 @@
+**
+!Cargo.toml
+!Cargo.lock
+!src
+!src/**
+!vendor
+!vendor/**
+!docs
+!docs/**
+**/target
+**/*.log

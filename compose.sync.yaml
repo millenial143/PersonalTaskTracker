@@ -2,45 +2,21 @@ services:
   sync:
     image: ltt-sync-server:dev
     build:
-      context: .
-      dockerfile: services/sync-server/Dockerfile
+      context: ./services/sync-server
+      dockerfile: Dockerfile
     environment:
-      LTT_ASR_URL: http://whisper:8000
-      LTT_ASR_KEY: ${LTT_ASR_KEY:?Run server.sh init}
-      LTT_LLM_URL: ${LTT_LLM_URL:-http://llm:8000}
-      LTT_LLM_KEY: ${LTT_LLM_KEY:?Run server.sh init}
+      LTT_ASR_URL: ${LTT_ASR_URL:-}
+      LTT_ASR_KEY: ${LTT_ASR_KEY:-}
+      LTT_LLM_URL: ${LTT_LLM_URL:-}
+      LTT_LLM_KEY: ${LTT_LLM_KEY:-}
+      LTT_PROCESSING_ALLOW_HTTP: ${LTT_PROCESSING_ALLOW_HTTP:-false}
+      LTT_PROCESSING_CA_FILE: ${LTT_PROCESSING_CA_FILE:-}
     volumes:
       - sync-data:/data
     ports:
       - "127.0.0.1:${LTT_DEV_HTTP_PORT:-18766}:8000"
     read_only: true
     tmpfs: [/tmp:size=32m]
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    restart: unless-stopped
-  whisper:
-    image: ltt-whisper-medium:dev
-    build:
-      context: .
-      dockerfile: services/whisper/Dockerfile
-      target: runtime
-    environment:
-      LTT_ASR_KEY: ${LTT_ASR_KEY:?Run server.sh init}
-    volumes:
-      - ${LTT_MODEL_DIR:-./.cache/mobile-tools/models/whisper-medium}:/models/medium:ro
-    read_only: true
-    tmpfs: [/tmp:size=640m]
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    restart: unless-stopped
-  llm:
-    image: ltt-sync-mock-llm:dev
-    build:
-      context: ./services/mock-llm
-    environment:
-      MOCK_LLM_TOKEN: ${LTT_LLM_KEY:?Run server.sh init}
-    read_only: true
-    tmpfs: [/tmp:size=16m]
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     restart: unless-stopped

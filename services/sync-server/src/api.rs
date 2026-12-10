@@ -5,7 +5,7 @@ use axum::{
     extract::{DefaultBodyLimit, Path, Query, Request, State},
     http::{HeaderMap, StatusCode},
     middleware::{self, Next},
-    response::Response,
+    response::{Html, Response},
     routing::{get, post, put},
 };
 use futures_util::StreamExt;
@@ -65,9 +65,25 @@ pub fn router(state: Shared) -> Router {
             "/health",
             get(|| async { Json(json!({"status":"ok","service":"ltt-sync"})) }),
         )
+        .route("/docs", get(documentation))
+        .route("/docs/", get(documentation))
+        .route("/openapi.json", get(openapi))
         .merge(protected)
         .with_state(state)
 }
+async fn documentation() -> Html<&'static str> {
+    Html(include_str!("../docs/index.html"))
+}
+async fn openapi() -> impl axum::response::IntoResponse {
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "application/json; charset=utf-8",
+        )],
+        include_str!("../docs/openapi.json"),
+    )
+}
+
 async fn info(State(s): State<Shared>) -> Result<Json<Value>> {
     Ok(Json(store::info(&*s.lock()?)?))
 }
