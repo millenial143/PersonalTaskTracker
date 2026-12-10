@@ -226,7 +226,13 @@ def generate(args: argparse.Namespace) -> None:
         caddy["ports"].append(f"{binding}:{args.http_port}:80")
     host = f"[{address}]" if ":" in address else address
     if args.tls == "internal":
-        caddyfile = f"{{\n    admin off\n    auto_https disable_redirects\n}}\n{host}:443 {{\n    tls internal\n    reverse_proxy sync:8000\n}}\n"
+        # Clients connecting to an IP commonly omit SNI. Select the configured
+        # IP certificate explicitly for those handshakes, including IPv6.
+        try:
+            default_sni = f"    default_sni {ipaddress.ip_address(address)}\n"
+        except ValueError:
+            default_sni = ""
+        caddyfile = f"{{\n    admin off\n    auto_https disable_redirects\n{default_sni}}}\n{host}:443 {{\n    tls internal\n    reverse_proxy sync:8000\n}}\n"
     else:
         caddyfile = f"{{\n    admin off\n}}\n{host} {{\n    reverse_proxy sync:8000\n}}\n"
     compose = {"name": args.project, "services": {"sync": sync, "caddy": caddy},

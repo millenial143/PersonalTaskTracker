@@ -48,6 +48,19 @@ class ConfigureTests(unittest.TestCase):
         compose = json.loads((self.root / "compose.yaml").read_text())
         self.assertEqual(compose["services"]["caddy"]["ports"], ["127.0.0.1:18000:443"])
         self.assertIn("https://localhost:18000", result.stdout)
+        self.assertNotIn("default_sni", (self.root / "Caddyfile").read_text())
+
+    def test_internal_ip_selects_certificate_for_clients_without_sni(self):
+        for address, site in (("127.0.0.1", "127.0.0.1:443"), ("::1", "[::1]:443")):
+            with self.subTest(address=address), tempfile.TemporaryDirectory(prefix="ltt-sync-ip-") as temporary:
+                root = Path(temporary)
+                (root / "Dockerfile").touch()
+                (root / "Cargo.toml").touch()
+                self.generate(self.args(output=root, address=address))
+                caddyfile = (root / "Caddyfile").read_text()
+                self.assertIn(f"    default_sni {address}\n", caddyfile)
+                self.assertIn(site + " {", caddyfile)
+                self.assertIn("tls internal", caddyfile)
 
     def test_sync_only_is_standalone_and_uses_normal_file_permissions(self):
         ordinary = self.root / "ordinary.txt"
@@ -168,6 +181,7 @@ class ConfigureTests(unittest.TestCase):
         self.assertEqual(compose["services"]["caddy"]["ports"], ["0.0.0.0:443:443", "0.0.0.0:80:80"])
         self.assertIn("./processing-ca.pem:/config/processing-ca.pem:ro", compose["services"]["sync"]["volumes"])
         self.assertNotIn("tls internal", (self.root / "Caddyfile").read_text())
+        self.assertNotIn("default_sni", (self.root / "Caddyfile").read_text())
         self.assertEqual((self.root / "processing-ca.pem").read_bytes(), ca.read_bytes())
 
 
