@@ -195,7 +195,7 @@ def main() -> None:
     parser.add_argument("--non-interactive", action="store_true", help="Использовать аргументы; ключи обработки читать из LTT_ASR_KEY/LTT_LLM_KEY")
     parser.add_argument("--address", default="localhost", help="Домен или IP сервера без протокола/порта")
     parser.add_argument("--bind", default="127.0.0.1", help="IP интерфейса: 0.0.0.0 для внешнего доступа")
-    parser.add_argument("--https-port", type=int, default=18443)
+    parser.add_argument("--https-port", type=int, default=18000)
     parser.add_argument("--http-port", type=int, default=18080, help="HTTP-порт для public/ACME")
     parser.add_argument("--project", default="ltt-sync", help="Стабильное имя Compose-проекта/томов")
     parser.add_argument("--tls", choices=("internal", "public"), default="internal")

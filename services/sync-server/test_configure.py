@@ -6,9 +6,11 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import ssl
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -27,7 +29,7 @@ class ConfigureTests(unittest.TestCase):
         (self.root / "Cargo.toml").touch()
 
     def args(self, **overrides):
-        values = dict(output=self.root, non_interactive=True, address="192.168.1.50", bind="0.0.0.0", https_port=18443,
+        values = dict(output=self.root, non_interactive=True, address="192.168.1.50", bind="0.0.0.0", https_port=18000,
                       http_port=18080, project="ltt-sync-test", tls="internal", asr_url="", llm_url="",
                       allow_processing_http=False, processing_ca=None)
         values.update(overrides)
@@ -37,6 +39,15 @@ class ConfigureTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as output:
             CONFIGURE.generate(args)
         return output.getvalue()
+
+    def test_cli_defaults_to_https_port_18000(self):
+        script = self.root / "configure.py"
+        shutil.copyfile(Path(__file__).with_name("configure.py"), script)
+        result = subprocess.run([sys.executable, str(script), "--non-interactive", "--output", str(self.root)],
+                                check=True, capture_output=True, text=True)
+        compose = json.loads((self.root / "compose.yaml").read_text())
+        self.assertEqual(compose["services"]["caddy"]["ports"], ["127.0.0.1:18000:443"])
+        self.assertIn("https://localhost:18000", result.stdout)
 
     def test_sync_only_is_standalone_and_uses_normal_file_permissions(self):
         ordinary = self.root / "ordinary.txt"
