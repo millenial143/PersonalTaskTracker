@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -84,6 +85,89 @@ def build(offline: bool, tests: bool) -> None:
     digest = hashlib.sha256(apk.read_bytes()).hexdigest()
     (ARTIFACTS / "PersonalTaskTracker-debug.apk.sha256").write_text(digest + "  PersonalTaskTracker-debug.apk\n")
     print(f"Product APK: {ARTIFACTS / 'PersonalTaskTracker-debug.apk'}\nSHA256: {digest}", flush=True)
+
+
+def manual_emulator(args: argparse.Namespace) -> None:
+    """Launch the persistent user AVD; test commands use a different AVD/adb."""
+    apk = ARTIFACTS / "PersonalTaskTracker-debug.apk"
+    if not apk.is_file():
+        raise RuntimeError("Готовый APK не найден. Сначала выполните mobile.sh build")
+    if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+        raise RuntimeError("Для окна Android нужна графическая сессия Linux")
+    required = [SDK / "emulator/emulator", SDK / "platform-tools/adb", SDK / "cmdline-tools/19.0/bin/avdmanager",
+                SDK / "system-images/android-36/google_apis/x86_64/system.img"]
+    if any(not path.is_file() for path in required) or not os.access("/dev/kvm", os.R_OK | os.W_OK):
+        raise RuntimeError("Нужны подготовленный Android API36 emulator и доступ к /dev/kvm; см. docs/ANDROID_TOOLCHAIN.md")
+    env = environment()
+    env.update({"ANDROID_ADB_SERVER_PORT": "15048", "ADB_SERVER_SOCKET": "tcp:localhost:15048", "QT_QPA_PLATFORM": "xcb"})
+    avd_name = "ltt_mobile_user_api36"
+    avd = TOOLS / "android-avd" / (avd_name + ".avd")
+    adb = [SDK / "platform-tools/adb", "-P", "15048"]
+    serial = [*adb, "-s", "emulator-5592"]
+    ARTIFACTS.mkdir(parents=True, exist_ok=True)
+    with (ARTIFACTS / "manual-emulator.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("Запуск Android уже выполняется; дождитесь открытия окна") from None
+        run([*adb, "start-server"], env=env)
+        devices = run([*adb, "devices"], env=env, capture=True).stdout.decode(errors="replace")
+        existing = any(line.split()[:1] == ["emulator-5592"] for line in devices.splitlines())
+        process = None
+        try:
+            if existing:
+                identity = run([*serial, "emu", "avd", "name"], env=env, capture=True).stdout.decode(errors="replace").splitlines()
+                if avd_name not in [line.strip() for line in identity]:
+                    raise RuntimeError("Порт emulator-5592 занят другим AVD; он не изменён")
+            else:
+                for port in (5592, 5593):
+                    with socket.socket() as probe:
+                        probe.bind(("127.0.0.1", port))
+                if not avd.exists():
+                    run([required[2], "create", "avd", "--name", avd_name, "--path", avd, "--package", "system-images;android-36;google_apis;x86_64"], env=env, input_bytes=b"no\n")
+                with (ARTIFACTS / "manual-emulator.log").open("a") as log:
+                    process = subprocess.Popen([str(required[0]), "-avd", avd_name, "-port", "5592", "-no-boot-anim", "-no-snapshot", "-gpu", "swiftshader", "-accel", "on", "-memory", "1536", "-cores", "2", "-allow-host-audio"],
+                                               env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            deadline = time.monotonic() + 300
+            while time.monotonic() < deadline:
+                if process is not None and process.poll() is not None:
+                    raise RuntimeError("Окно эмулятора не запустилось; см. artifacts/mobile/manual-emulator.log")
+                result = subprocess.run([str(x) for x in [*serial, "shell", "getprop", "sys.boot_completed"]], env=env, capture_output=True, timeout=15)
+                if result.returncode == 0 and result.stdout.strip() == b"1":
+                    break
+                time.sleep(2)
+            else:
+                raise RuntimeError("Android не загрузился за 5 минут; см. artifacts/mobile/manual-emulator.log")
+            # Recheck identity before modifying the emulator, including a newly started one.
+            identity = run([*serial, "emu", "avd", "name"], env=env, capture=True).stdout.decode(errors="replace").splitlines()
+            if avd_name not in [line.strip() for line in identity]:
+                raise RuntimeError("ID эмулятора не совпадает; установка отменена")
+            run([*serial, "install", "-r", apk], env=env, timeout=120)
+            if args.reverse_port:
+                run([*serial, "reverse", f"tcp:{args.reverse_port}", f"tcp:{args.reverse_port}"], env=env)
+            try:
+                microphone = run([*serial, "emu", "avd", "hostmicon"], env=env, capture=True)
+                microphone_enabled = b"OK" in microphone.stdout
+            except subprocess.CalledProcessError:
+                microphone_enabled = False
+            if not microphone_enabled:
+                print("Включите микрофон в Extended controls → Microphone → Virtual microphone uses host audio input", flush=True)
+            launched = run([*serial, "shell", "am", "start", "-W", "-n", PACKAGE + "/.MainActivity"], env=env, timeout=30, capture=True)
+            launch_output = (launched.stdout + launched.stderr).decode(errors="replace")
+            if "Error:" in launch_output or "Status: ok" not in launch_output:
+                raise RuntimeError("Android не подтвердил открытие приложения: " + launch_output.strip()[:500])
+        except BaseException:
+            # Only the process created by this invocation is owned here. Reused
+            # windows and the dedicated adb server are never stopped on failure.
+            if process is not None and process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=10)
+            raise
+    print("Android открыт. Окно остаётся работать после выхода команды; закройте его крестиком. Данные и настройки сохраняются.", flush=True)
 
 
 def emulator(args: argparse.Namespace) -> None:
@@ -188,6 +272,8 @@ def screenshots(serial: list, env: dict) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
+    launch = sub.add_parser("run", help="Открыть готовый APK в постоянном окне Android (без сборки и очистки данных)")
+    launch.add_argument("--reverse-port", type=int, help="Пробросить один localhost-порт ПК в Android, например 18444 для HTTPS")
     for name in ("build", "check", "emulator-check", "emulator-e2e"):
         command = sub.add_parser(name)
         command.add_argument("--offline", action="store_true", help="Use already downloaded Gradle dependencies")
@@ -199,6 +285,11 @@ def main() -> None:
             command.add_argument("--ca-file", help="Public internal CA fixture; verifies rejection without it before connecting")
             command.add_argument("--reverse-port", type=int, help="Expose a host loopback test port through this dedicated emulator's adb reverse")
     args = parser.parse_args()
+    if args.command == "run":
+        if args.reverse_port is not None and not 1 <= args.reverse_port <= 65535:
+            parser.error("--reverse-port должен быть от 1 до 65535")
+        manual_emulator(args)
+        return
     if args.command == "emulator-e2e":
         args.project_id = str(uuid.UUID(args.project_id))
         if args.reverse_port is not None:
