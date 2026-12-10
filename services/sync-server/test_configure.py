@@ -38,7 +38,9 @@ class ConfigureTests(unittest.TestCase):
             CONFIGURE.generate(args)
         return output.getvalue()
 
-    def test_sync_only_is_standalone_and_secret_files_private(self):
+    def test_sync_only_is_standalone_and_uses_normal_file_permissions(self):
+        ordinary = self.root / "ordinary.txt"
+        ordinary.write_bytes(b"ordinary")
         self.generate(self.args())
         compose = json.loads((self.root / "compose.yaml").read_text())
         self.assertEqual(set(compose["services"]), {"sync", "caddy"})
@@ -46,13 +48,19 @@ class ConfigureTests(unittest.TestCase):
         self.assertNotIn("ports", compose["services"]["sync"])
         self.assertNotIn("whisper", (self.root / "compose.yaml").read_text())
         self.assertIn("LTT_ASR_URL=\n", (self.root / "runtime.env").read_text())
-        self.assertEqual(stat.S_IMODE((self.root / "runtime.env").stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE((self.root / "runtime.env").stat().st_mode), stat.S_IMODE(ordinary.stat().st_mode))
         self.assertIn("tls internal", (self.root / "Caddyfile").read_text())
         self.assertEqual((self.root / ".env").read_text(), "COMPOSE_PROJECT_NAME=ltt-sync-test\n")
         original = (self.root / "runtime.env").read_bytes()
         with self.assertRaisesRegex(ValueError, "уже существует"):
             self.generate(self.args())
         self.assertEqual((self.root / "runtime.env").read_bytes(), original)
+
+    def test_generation_does_not_require_chmod_or_inspect_file_permissions(self):
+        with patch.object(CONFIGURE.os, "fchmod", side_effect=AssertionError("fchmod must not be used")), \
+             patch.object(CONFIGURE.os, "fstat", side_effect=AssertionError("file modes must not be checked")):
+            self.generate(self.args())
+        self.assertEqual((self.root / "runtime.env").read_text().splitlines()[0], "LTT_ASR_URL=")
 
     def test_remote_keys_remain_literal_and_are_not_printed(self):
         key = "a$variable#quote'\"\\literal"

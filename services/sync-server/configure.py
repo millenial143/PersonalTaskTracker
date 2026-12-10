@@ -59,14 +59,10 @@ def token(value: str) -> str:
     return value
 
 
-def write_new(path: Path, data: bytes, mode: int = 0o600) -> None:
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+def write_new(path: Path, data: bytes) -> None:
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
     try:
         with os.fdopen(descriptor, "wb") as stream:
-            os.fchmod(stream.fileno(), mode)
-            details = os.fstat(stream.fileno())
-            if details.st_uid != os.getuid() or stat.S_IMODE(details.st_mode) != mode:
-                raise ValueError(f"Файловая система должна поддерживать права {mode:o}: {path}. Перенесите папку на приватную файловую систему Linux")
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
@@ -167,11 +163,11 @@ def generate(args: argparse.Namespace) -> None:
                "volumes": {"sync-data": {}, "caddy-data": {}, "caddy-config": {}}}
     created = []
     try:
-        for name, data, mode in [("runtime.env", env, 0o600), (".env", f"COMPOSE_PROJECT_NAME={args.project}\n".encode(), 0o600), ("compose.yaml", (json.dumps(compose, indent=2) + "\n").encode(), 0o600), ("Caddyfile", caddyfile.encode(), 0o644)]:
-            write_new(directory / name, data, mode)
+        for name, data in [("runtime.env", env), (".env", f"COMPOSE_PROJECT_NAME={args.project}\n".encode()), ("compose.yaml", (json.dumps(compose, indent=2) + "\n").encode()), ("Caddyfile", caddyfile.encode())]:
+            write_new(directory / name, data)
             created.append(directory / name)
         if ca:
-            write_new(directory / "processing-ca.pem", ca, 0o644)
+            write_new(directory / "processing-ca.pem", ca)
             created.append(directory / "processing-ca.pem")
         descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
         try:
