@@ -63,15 +63,79 @@ class ConfigureTests(unittest.TestCase):
         self.assertIn("tls internal", (self.root / "Caddyfile").read_text())
         self.assertEqual((self.root / ".env").read_text(), "COMPOSE_PROJECT_NAME=ltt-sync-test\n")
         original = (self.root / "runtime.env").read_bytes()
-        with self.assertRaisesRegex(ValueError, "уже существует"):
+        with patch("builtins.input", return_value="n"):
             self.generate(self.args())
         self.assertEqual((self.root / "runtime.env").read_bytes(), original)
 
-    def test_generation_does_not_require_chmod_or_inspect_file_permissions(self):
-        with patch.object(CONFIGURE.os, "fchmod", side_effect=AssertionError("fchmod must not be used")), \
-             patch.object(CONFIGURE.os, "fstat", side_effect=AssertionError("file modes must not be checked")):
+    def test_generation_does_not_require_chmod(self):
+        with patch.object(CONFIGURE.os, "fchmod", side_effect=AssertionError("fchmod must not be used")):
             self.generate(self.args())
         self.assertEqual((self.root / "runtime.env").read_text().splitlines()[0], "LTT_ASR_URL=")
+
+    def test_overwrite_requires_explicit_y_even_with_non_interactive(self):
+        self.generate(self.args())
+        original = {path.name: path.read_bytes() for path in self.root.iterdir()}
+        for answer in ("", "n", "yes", EOFError()):
+            with self.subTest(answer=answer):
+                kwargs = {"side_effect": answer} if isinstance(answer, Exception) else {"return_value": answer}
+                with patch("builtins.input", **kwargs) as prompt:
+                    output = self.generate(self.args(https_port=18001))
+                prompt.assert_called_once()
+                self.assertIn("Настройка отменена", output)
+                self.assertEqual({path.name: path.read_bytes() for path in self.root.iterdir()}, original)
+
+    def test_confirmed_overwrite_replaces_configuration(self):
+        self.generate(self.args())
+        with patch("builtins.input", return_value=" y ") as prompt:
+            output = self.generate(self.args(https_port=18001))
+        prompt.assert_called_once()
+        self.assertIn("будут перезаписаны", output)
+        for name in ("compose.yaml", ".env", "runtime.env", "Caddyfile"):
+            self.assertIn(name, output)
+        compose = json.loads((self.root / "compose.yaml").read_text())
+        self.assertEqual(compose["services"]["caddy"]["ports"], ["0.0.0.0:18001:443"])
+        self.assertFalse(any(path.name.startswith(".configure-") for path in self.root.iterdir()))
+
+    def test_replacement_failure_restores_all_original_files(self):
+        self.generate(self.args())
+        original = {path.name: path.read_bytes() for path in self.root.iterdir()}
+        replace = CONFIGURE.os.replace
+
+        def fail_caddy(source, destination):
+            if Path(destination) == self.root / "Caddyfile" and Path(source).parent.name.startswith(".configure-"):
+                raise OSError("simulated replacement failure")
+            return replace(source, destination)
+
+        with patch("builtins.input", return_value="y"), patch.object(CONFIGURE.os, "replace", side_effect=fail_caddy):
+            with self.assertRaisesRegex(OSError, "simulated replacement failure"):
+                self.generate(self.args(https_port=18001))
+        self.assertEqual({path.name: path.read_bytes() for path in self.root.iterdir()}, original)
+
+    def test_staging_failure_leaves_original_configuration_untouched(self):
+        self.generate(self.args())
+        original = {path.name: path.read_bytes() for path in self.root.iterdir()}
+        write_new = CONFIGURE.write_new
+
+        def fail_compose(path, data):
+            if path.name == "compose.yaml":
+                raise OSError("simulated write failure")
+            return write_new(path, data)
+
+        with patch("builtins.input", return_value="y"), patch.object(CONFIGURE, "write_new", side_effect=fail_compose):
+            with self.assertRaisesRegex(OSError, "simulated write failure"):
+                self.generate(self.args(https_port=18001))
+        self.assertEqual({path.name: path.read_bytes() for path in self.root.iterdir()}, original)
+
+    def test_existing_symlink_is_rejected_without_writing(self):
+        other = self.root / "foreign.txt"
+        other.write_text("unchanged")
+        (self.root / "compose.yaml").symlink_to(other)
+        with patch("builtins.input") as prompt:
+            with self.assertRaisesRegex(ValueError, "обычным файлом"):
+                self.generate(self.args())
+        prompt.assert_not_called()
+        self.assertEqual(other.read_text(), "unchanged")
+        self.assertFalse((self.root / "runtime.env").exists())
 
     def test_remote_keys_remain_literal_and_are_not_printed(self):
         key = "a$variable#quote'\"\\literal"

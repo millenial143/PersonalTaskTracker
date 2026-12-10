@@ -9,9 +9,11 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import ssl
 import sys
+import tempfile
 import urllib.parse
 
 ROOT = Path(__file__).resolve().parent
@@ -71,13 +73,81 @@ def write_new(path: Path, data: bytes) -> None:
         raise
 
 
+def publish_configuration(directory: Path, files: dict[str, bytes], overwrite: set[str]) -> None:
+    staging = Path(tempfile.mkdtemp(prefix=".configure-", dir=directory))
+    backup = staging / "previous"
+    backup.mkdir()
+    installed: list[Path] = []
+    saved: list[Path] = []
+    cleanup = True
+    try:
+        # Prepare every new file before moving any existing configuration.
+        for name, data in files.items():
+            write_new(staging / name, data)
+        for name, data in files.items():
+            target = directory / name
+            if target.is_symlink() or (target.exists() and not target.is_file()):
+                raise ValueError(f"{name} должен быть обычным файлом")
+            if target.exists():
+                if name not in overwrite:
+                    raise FileExistsError(f"{name} появился во время настройки; повторите генерацию")
+                os.replace(target, backup / name)
+                saved.append(target)
+                os.replace(staging / name, target)
+            else:
+                # O_EXCL also protects new destinations from concurrent writers.
+                write_new(target, data)
+            installed.append(target)
+        descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+    except BaseException:
+        failures = []
+        for target in reversed(installed):
+            try:
+                target.unlink(missing_ok=True)
+            except OSError:
+                failures.append(target.name)
+        for target in reversed(saved):
+            try:
+                os.replace(backup / target.name, target)
+            except OSError:
+                failures.append(target.name)
+        if failures:
+            cleanup = False
+            raise OSError(f"Не удалось полностью восстановить конфигурацию. Прежние файлы сохранены в {backup}") from None
+        raise
+    finally:
+        if cleanup:
+            shutil.rmtree(staging, ignore_errors=True)
+
+
 def generate(args: argparse.Namespace) -> None:
     directory = args.output.resolve()
     if not directory.is_dir() or not (directory / "Dockerfile").is_file() or not (directory / "Cargo.toml").is_file():
         raise ValueError("Запустите генератор в скопированной папке sync-server; --output должен указывать на эту самостоятельную папку")
-    for name in ("compose.yaml", ".env", "runtime.env", "Caddyfile", "processing-ca.pem"):
-        if (directory / name).exists() or (directory / name).is_symlink():
-            raise ValueError(f"{name} уже существует. Сохраните прежнюю конфигурацию перед повторной генерацией; файлы не перезаписываются")
+    names = ["compose.yaml", ".env", "runtime.env", "Caddyfile"]
+    if args.processing_ca:
+        names.append("processing-ca.pem")
+    existing = set()
+    for name in names:
+        path = directory / name
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError(f"{name} должен быть обычным файлом")
+        if path.exists():
+            existing.add(name)
+    if existing:
+        print("Внимание: будут перезаписаны файлы конфигурации: " + ", ".join(name for name in names if name in existing))
+        print("Прежние настройки подключения и ключи обработки будут заменены новыми значениями.")
+        try:
+            confirmed = input("Для перезаписи введите y: ").strip().lower() == "y"
+        except EOFError:
+            confirmed = False
+        if not confirmed:
+            print("Настройка отменена. Существующие файлы сохранены.")
+            return
     if not args.non_interactive:
         args.address = ask("Домен или IP сервера", args.address)
         args.bind = ask("IP интерфейса для входящих соединений", args.bind)
@@ -161,23 +231,11 @@ def generate(args: argparse.Namespace) -> None:
         caddyfile = f"{{\n    admin off\n}}\n{host} {{\n    reverse_proxy sync:8000\n}}\n"
     compose = {"name": args.project, "services": {"sync": sync, "caddy": caddy},
                "volumes": {"sync-data": {}, "caddy-data": {}, "caddy-config": {}}}
-    created = []
-    try:
-        for name, data in [("runtime.env", env), (".env", f"COMPOSE_PROJECT_NAME={args.project}\n".encode()), ("compose.yaml", (json.dumps(compose, indent=2) + "\n").encode()), ("Caddyfile", caddyfile.encode())]:
-            write_new(directory / name, data)
-            created.append(directory / name)
-        if ca:
-            write_new(directory / "processing-ca.pem", ca)
-            created.append(directory / "processing-ca.pem")
-        descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
-    except BaseException:
-        for path in created:
-            path.unlink(missing_ok=True)
-        raise
+    files = {"runtime.env": env, ".env": f"COMPOSE_PROJECT_NAME={args.project}\n".encode(),
+             "compose.yaml": (json.dumps(compose, indent=2) + "\n").encode(), "Caddyfile": caddyfile.encode()}
+    if ca:
+        files["processing-ca.pem"] = ca
+    publish_configuration(directory, files, existing)
     print(f"Созданы compose.yaml, .env, runtime.env и Caddyfile в {directory}")
     print("Запуск: docker compose up -d --build")
     print(f"Адрес: https://{host}:{args.https_port}")
