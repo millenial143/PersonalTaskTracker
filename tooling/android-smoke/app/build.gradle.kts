@@ -6,12 +6,12 @@ plugins {
 }
 
 android {
-    namespace = "dev.ltt.toolchainsmoke"
+    namespace = "dev.pts.toolchainsmoke"
     compileSdk = 36
     buildToolsVersion = "35.0.0"
     ndkVersion = "28.2.13676358"
     defaultConfig {
-        applicationId = "dev.ltt.toolchainsmoke"
+        applicationId = "dev.pts.toolchainsmoke"
         minSdk = 26
         targetSdk = 36
         versionCode = 1
@@ -19,7 +19,7 @@ android {
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         externalNativeBuild {
-            cmake { arguments += "-DLAME_SOURCE_DIR=${providers.environmentVariable("LTT_LAME_SOURCE_DIR").getOrElse("")}" }
+            cmake { arguments += "-DLAME_SOURCE_DIR=${providers.environmentVariable("PTS_LAME_SOURCE_DIR").getOrElse("")}" }
         }
     }
     signingConfigs.getByName("debug") {

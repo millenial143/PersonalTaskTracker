@@ -50,7 +50,7 @@ fn inactive_tasks_do_not_consume_dashboard_pages_or_counts() {
                 &project,
                 &format!("Deferred {number}"),
                 date,
-                json!({"ltt.inactive": true}),
+                json!({"pts.inactive": true}),
             );
         }
         let absent = create(&store, &project, "Active absent", date, json!({}));
@@ -59,7 +59,7 @@ fn inactive_tasks_do_not_consume_dashboard_pages_or_counts() {
             &project,
             "Active false",
             date,
-            json!({"ltt.inactive": false}),
+            json!({"pts.inactive": false}),
         );
         let first = dashboard(&store, view, Value::Null, 1);
         assert_eq!(first["total"], 2);
@@ -89,7 +89,7 @@ fn inactive_tasks_remain_discoverable_and_can_be_reactivated() {
         &project,
         "Deferred",
         "2026-12-01",
-        json!({"ltt.inactive": true, "custom": "keep"}),
+        json!({"pts.inactive": true, "custom": "keep"}),
     );
     let listed = store
         .request("tasks.list", json!({"project_id": project}))
@@ -97,7 +97,7 @@ fn inactive_tasks_remain_discoverable_and_can_be_reactivated() {
     assert_eq!(listed["tasks"][0]["task"]["id"], task["task"]["id"]);
     let all = dashboard(&store, "all", Value::Null, 10);
     assert_eq!(all["total"], 1);
-    assert_eq!(rows(&all)[0]["task"]["extensions"]["ltt.inactive"], true);
+    assert_eq!(rows(&all)[0]["task"]["extensions"]["pts.inactive"], true);
     assert_eq!(dashboard(&store, "today", Value::Null, 10)["total"], 0);
 
     let saved = store
@@ -106,7 +106,7 @@ fn inactive_tasks_remain_discoverable_and_can_be_reactivated() {
             json!({
                 "project_id": project, "task_id": task["task"]["id"],
                 "expected_etag": task["etag"], "request_id": Uuid::new_v4(),
-                "patch": {"extensions": {"ltt.inactive": false, "custom": "keep"}}
+                "patch": {"extensions": {"pts.inactive": false, "custom": "keep"}}
             }),
         )
         .unwrap();
@@ -125,7 +125,7 @@ fn only_boolean_true_defers_a_task() {
         &project,
         "Ordinary extension value",
         "2026-12-01",
-        json!({"ltt.inactive": "true"}),
+        json!({"pts.inactive": "true"}),
     );
     assert_eq!(dashboard(&store, "today", Value::Null, 10)["total"], 1);
 }

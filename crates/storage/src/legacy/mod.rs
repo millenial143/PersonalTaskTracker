@@ -10,7 +10,7 @@ mod task_order_tests;
 mod user_task_tests;
 use queries::compare_tasks;
 // Local file store. Fresh reads; full backup/recovery remains P05.
-use ltt_domain::*;
+use pts_domain::*;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -507,7 +507,7 @@ fn make_project(root: &Path, name: String) -> Result<Project> {
     }
     let project = Project::new(name);
     project.validate()?;
-    let staging = root.join(format!(".ltt-init-{}", Uuid::new_v4()));
+    let staging = root.join(format!(".pts-init-{}", Uuid::new_v4()));
     mkdir(&staging)?;
     let result = (|| {
         mkdir(&staging.join("tasks"))?;

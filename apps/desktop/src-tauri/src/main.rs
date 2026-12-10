@@ -18,7 +18,7 @@ async fn sync_request(
 ) -> Result<Value, Value> {
     let root = state.data_dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        ltt_service::sync::request(&root, &expected_database, &method, params).map_err(|error| {
+        pts_service::sync::request(&root, &expected_database, &method, params).map_err(|error| {
             serde_json::to_value(error).unwrap_or_else(|_| bridge_error("Ошибка синхронизации"))
         })
     })
@@ -38,10 +38,10 @@ async fn tracker_bootstrap(
     let data_dir = state.data_dir.clone();
     let executable = state.executable.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        ltt_service::ensure_service(&executable, &data_dir).map_err(bridge_error)?;
+        pts_service::ensure_service(&executable, &data_dir).map_err(bridge_error)?;
         let params = expected_database
             .map_or_else(|| json!({}), |context| json!({"expected_database":context}));
-        ltt_service::tracker_request(&data_dir, "projects.list", params).map_err(|error| {
+        pts_service::tracker_request(&data_dir, "projects.list", params).map_err(|error| {
             serde_json::to_value(error).unwrap_or_else(|_| bridge_error("Ошибка службы"))
         })
     })
@@ -92,9 +92,9 @@ async fn tracker_request(
         // Database recovery must work even when project bootstrap cannot read
         // a missing or invalid selected database.
         if method.starts_with("database.") {
-            ltt_service::ensure_service(&executable, &data_dir).map_err(bridge_error)?;
+            pts_service::ensure_service(&executable, &data_dir).map_err(bridge_error)?;
         }
-        ltt_service::tracker_request(&data_dir, &method, params).map_err(|error| {
+        pts_service::tracker_request(&data_dir, &method, params).map_err(|error| {
             serde_json::to_value(error).unwrap_or_else(|_| bridge_error("Ошибка службы"))
         })
     })
@@ -107,9 +107,9 @@ fn configuration(
     data_dir: &std::path::Path,
     profile_id: &str,
 ) -> Value {
-    json!({"mcpServers":{"local-task-tracker":{
+    json!({"mcpServers":{"personal-tracking-system":{
         "command": executable,
-        "args": ["--ltt-cli", "mcp", "--profile", profile_id, "--data-dir", data_dir.to_string_lossy()]
+        "args": ["--pts-cli", "mcp", "--profile", profile_id, "--data-dir", data_dir.to_string_lossy()]
     }}})
 }
 
@@ -125,7 +125,7 @@ async fn agent_configuration(
         let params = expected_database
             .map_or_else(|| json!({}), |context| json!({"expected_database":context}));
         let profiles =
-            ltt_service::tracker_request(&data_dir, "access.list", params).map_err(|error| {
+            pts_service::tracker_request(&data_dir, "access.list", params).map_err(|error| {
                 serde_json::to_value(error).unwrap_or_else(|_| bridge_error("Ошибка службы"))
             })?;
         if !profiles["profiles"].as_array().is_some_and(|profiles| {
@@ -146,7 +146,7 @@ async fn agent_configuration(
 async fn agent_test_service(state: State<'_, TrackerState>) -> Result<Value, Value> {
     let data_dir = state.data_dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        ltt_service::get_status(&data_dir)
+        pts_service::get_status(&data_dir)
             .map(|status| json!({"service_version": status.service_version}))
             .map_err(bridge_error)
     })
@@ -184,10 +184,10 @@ async fn choose_database_file(
         return Err("Неизвестный режим выбора базы".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let picker = app
-            .dialog()
-            .file()
-            .add_filter("База Local Task Tracker", &["sqlite3", "sqlite", "db"]);
+        let picker = app.dialog().file().add_filter(
+            "База Personal Tracking System",
+            &["sqlite3", "sqlite", "db"],
+        );
         let selected = match mode.as_str() {
             "open" => picker.set_title("Открыть базу задач").blocking_pick_file(),
             "create" => picker
@@ -215,9 +215,12 @@ async fn choose_database_file(
 
 fn main() {
     let mut arguments: Vec<OsString> = std::env::args_os().collect();
-    if arguments.get(1).is_some_and(|arg| arg == "--ltt-cli") {
+    if arguments
+        .get(1)
+        .is_some_and(|arg| arg == "--pts-cli" || arg == "--ltt-cli")
+    {
         arguments.remove(1);
-        if let Err(error) = ltt_service::run_cli(arguments) {
+        if let Err(error) = pts_service::run_cli(arguments) {
             eprintln!("{error}");
             std::process::exit(1);
         }
@@ -226,14 +229,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let data_dir = match std::env::var_os("LTT_DATA_DIR") {
-                Some(path) if !path.is_empty() => PathBuf::from(path),
-                Some(_) => return Err("LTT_DATA_DIR не может быть пустым".into()),
-                None => app.path().data_dir()?.join("ltt-stage2"),
-            };
-            if !data_dir.is_absolute() {
-                return Err("LTT_DATA_DIR должен быть абсолютным путём".into());
-            }
+            let data_dir = pts_service::default_data_dir().map_err(std::io::Error::other)?;
             let executable = match std::env::var_os("APPIMAGE") {
                 Some(path) => {
                     let path = PathBuf::from(path);
@@ -262,7 +258,7 @@ fn main() {
             choose_database_file
         ])
         .run(tauri::generate_context!())
-        .expect("Не удалось запустить окно Local Task Tracker");
+        .expect("Не удалось запустить окно Personal Tracking System");
 }
 
 #[cfg(test)]
@@ -282,19 +278,19 @@ mod tests {
     #[test]
     fn client_configuration_keeps_paths_as_arguments_and_contains_no_credential() {
         let config = configuration(
-            std::path::Path::new("/home/user/Мои приложения/Local Task Tracker.AppImage"),
+            std::path::Path::new("/home/user/Мои приложения/Personal Tracking System.AppImage"),
             std::path::Path::new("/home/user/Мои данные"),
             "79b85c73-2137-4550-9da2-e1b3e87d56fc",
         );
-        let server = &config["mcpServers"]["local-task-tracker"];
+        let server = &config["mcpServers"]["personal-tracking-system"];
         assert_eq!(
             server["command"],
-            "/home/user/Мои приложения/Local Task Tracker.AppImage"
+            "/home/user/Мои приложения/Personal Tracking System.AppImage"
         );
         assert_eq!(
             server["args"],
             json!([
-                "--ltt-cli",
+                "--pts-cli",
                 "mcp",
                 "--profile",
                 "79b85c73-2137-4550-9da2-e1b3e87d56fc",

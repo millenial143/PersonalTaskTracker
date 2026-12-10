@@ -1,5 +1,5 @@
 use axum::{Json, Router, http::StatusCode, routing::post};
-use ltt_sync_server::{Models, Shared, State, api, hash, now, store, worker};
+use pts_sync_server::{Models, Shared, State, api, hash, now, store, worker};
 use serde_json::{Value, json};
 use std::sync::{
     Arc,
@@ -34,8 +34,8 @@ async fn harness(models: Option<Models>) -> Harness {
     let cloned = state.clone();
     let server =
         tokio::spawn(async move { axum::serve(listener, api::router(cloned)).await.unwrap() });
-    let personal = ltt_domain::Project::new("Личное".into());
-    let project = ltt_domain::Project::new("Project".into());
+    let personal = pts_domain::Project::new("Личное".into());
+    let project = pts_domain::Project::new("Project".into());
     let database = Uuid::new_v4();
     let request = store::SyncRequest {
         request_id: Uuid::new_v4(),
@@ -123,7 +123,7 @@ async fn access_revocation_json_and_snapshot_cas() {
         .post(format!("{}/v1/sync", h.base))
         .bearer_auth(&h.key)
         .header("Content-Type", "application/json")
-        .body(vec![b' '; ltt_sync_server::SNAPSHOT_LIMIT + 1])
+        .body(vec![b' '; pts_sync_server::SNAPSHOT_LIMIT + 1])
         .send()
         .await
         .unwrap();

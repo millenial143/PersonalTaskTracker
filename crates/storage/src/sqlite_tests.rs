@@ -40,7 +40,7 @@ fn sqlite_is_authoritative_and_folder_contains_only_marker() {
     let folder = tempfile::tempdir().unwrap();
     let id = connect(&store, folder.path());
     let task = create(&store, &id, "SQLite task");
-    assert!(folder.path().join(".ltt-project.json").exists());
+    assert!(folder.path().join(".pts-project.json").exists());
     assert!(!folder.path().join(".tasks").exists());
     let moved = folder.path().with_extension("moved-test");
     fs::rename(folder.path(), &moved).unwrap();
@@ -276,8 +276,8 @@ fn existing_marker_recovers_paths_but_live_duplicate_is_rejected() {
     let second = tempfile::tempdir().unwrap();
     let id = connect(&store, first.path());
     fs::copy(
-        first.path().join(".ltt-project.json"),
-        second.path().join(".ltt-project.json"),
+        first.path().join(".pts-project.json"),
+        second.path().join(".pts-project.json"),
     )
     .unwrap();
     assert!(matches!(
@@ -333,7 +333,7 @@ fn database_and_markers_reject_symlinks_hardlinks_and_unsupported_schema() {
     let folder = tempfile::tempdir().unwrap();
     symlink(
         root.path().join("missing"),
-        folder.path().join(".ltt-project.json"),
+        folder.path().join(".pts-project.json"),
     )
     .unwrap();
     assert!(
@@ -468,7 +468,7 @@ fn failed_database_prepare_keeps_active_and_never_creates_target() {
 fn deleted_parent_edit_copy_extensions_and_personal_links_are_safe() {
     let (_root, store, id) = fixture();
     let parent = create(&store, &id, "Parent");
-    let child=store.request("tasks.create",json!({"project_id":id,"title":"Child","parent_task_id":parent["task"]["id"],"extensions":{"ltt.requires_user":true,"custom":{"keep":42}},"request_id":Uuid::new_v4()})).unwrap();
+    let child=store.request("tasks.create",json!({"project_id":id,"title":"Child","parent_task_id":parent["task"]["id"],"extensions":{"pts.requires_user":true,"custom":{"keep":42}},"request_id":Uuid::new_v4()})).unwrap();
     store.request("tasks.delete",json!({"project_id":id,"task_id":parent["task"]["id"],"expected_etag":parent["etag"],"request_id":Uuid::new_v4()})).unwrap();
     let updated = update(&store, &child, json!({"description":"Parent gone"})).unwrap();
     assert_eq!(updated["task"]["extensions"], child["task"]["extensions"]);
@@ -481,7 +481,7 @@ fn deleted_parent_edit_copy_extensions_and_personal_links_are_safe() {
         update(
             &store,
             &updated,
-            json!({"extensions":{"ltt.requires_user":"invalid"}})
+            json!({"extensions":{"pts.requires_user":"invalid"}})
         )
         .is_err()
     );
@@ -639,7 +639,7 @@ fn instructions_library_access_is_owner_only_before_receipts() {
 fn complete_files_publish_atomically_without_overwriting_files_or_symlinks() {
     use std::os::unix::fs::MetadataExt;
     let root = tempfile::tempdir().unwrap();
-    let stage = root.path().join(".ltt-test-stage");
+    let stage = root.path().join(".pts-test-stage");
     let target = root.path().join("target");
     fs::write(&stage, b"complete").unwrap();
     fs::write(&target, b"existing").unwrap();
@@ -671,7 +671,7 @@ fn complete_files_publish_atomically_without_overwriting_files_or_symlinks() {
 fn interrupted_fallback_recovers_only_the_recorded_owned_inode() {
     use std::os::unix::fs::MetadataExt;
     let root = tempfile::tempdir().unwrap();
-    let stage = root.path().join(".ltt-test-stage");
+    let stage = root.path().join(".pts-test-stage");
     let target = root.path().join("target");
     fs::write(&stage, b"complete").unwrap();
     database::publish_new_interrupted(&stage, &target).unwrap();
@@ -687,7 +687,7 @@ fn interrupted_fallback_recovers_only_the_recorded_owned_inode() {
 
     // A recorded source name replaced with an unrelated inode must never be
     // deleted to make another two-link target appear safe.
-    let changed = root.path().join(".ltt-changed-stage");
+    let changed = root.path().join(".pts-changed-stage");
     let changed_target = root.path().join("changed-target");
     fs::write(&changed, b"first").unwrap();
     database::publish_new_interrupted(&changed, &changed_target).unwrap();

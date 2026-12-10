@@ -12,7 +12,7 @@ const personalId = '25a206c4-df43-4901-943e-aeb909c1dc6e';
 const projectId = '79b85c73-2137-4550-9da2-e1b3e87d56fc';
 const profileId = '4b23938f-4e60-4edb-b707-648235bb08ba';
 const date = '2026-11-29T12:00:00Z';
-const config = JSON.stringify({ mcpServers: { 'local-task-tracker': { command: '/home/user/Приложения/Local Task Tracker.AppImage', args: ['--ltt-cli', 'mcp', '--profile', profileId, '--data-dir', '/home/user/Данные трекера'] } } }, null, 2);
+const config = JSON.stringify({ mcpServers: { 'personal-tracking-system': { command: '/home/user/Приложения/Personal Tracking System.AppImage', args: ['--pts-cli', 'mcp', '--profile', profileId, '--data-dir', '/home/user/Данные трекера'] } } }, null, 2);
 function project(id: string, name: string): ProjectView { return { project_id: id, name, canonical_path: '/tmp/project', availability: 'available', etag: 'project', diagnostics: [], project: null }; }
 function profile(): ProfileView { return { profile: { id: profileId, name: 'Помощник', project_ids: [projectId], auto_add_projects: false, write: false, project_context: false, enabled: true, created_at: date, updated_at: date, revision: 1 }, etag: 'profile-one', last_used_at: null, last_error: null }; }
 let views: ProfileView[];

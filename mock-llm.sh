@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 project_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-compose=(docker compose --project-name ltt-mock-llm --file "$project_root/compose.mock-llm.yaml")
+project_name="${PTS_MOCK_PROJECT:-${LTT_MOCK_PROJECT:-pts-mock-llm}}"
+compose=(docker compose --project-name "$project_name" --file "$project_root/compose.mock-llm.yaml")
 if [[ $# != 1 ]]; then
   echo "Usage: $0 {build|up|down|status|check|unit|local-check|live-check}" >&2
   exit 2

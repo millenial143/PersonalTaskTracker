@@ -184,8 +184,8 @@ async fn process(
         let id = job.task_id.as_deref().unwrap();
         let key = format!("{project}/{id}");
         if store::record(&tx, "task", &key)?.is_none() {
-            let task = json!({"schema_version":2,"id":id,"project_id":project,"parent_task_id":null,"title":processed.trim().chars().take(300).collect::<String>().trim(),"description":text,"status":"todo","priority":"none","planned_on":null,"due":null,"tags":[],"checklist":[],"file_links":[],"source":null,"created_at":now(),"updated_at":now(),"completed_at":null,"deleted_at":null,"revision":1,"extensions":{"ltt.voice_recording_id":job.id}});
-            let typed: ltt_domain::Task = serde_json::from_value(task.clone())?;
+            let task = json!({"schema_version":2,"id":id,"project_id":project,"parent_task_id":null,"title":processed.trim().chars().take(300).collect::<String>().trim(),"description":text,"status":"todo","priority":"none","planned_on":null,"due":null,"tags":[],"checklist":[],"file_links":[],"source":null,"created_at":now(),"updated_at":now(),"completed_at":null,"deleted_at":null,"revision":1,"extensions":{"pts.voice_recording_id":job.id}});
+            let typed: pts_domain::Task = serde_json::from_value(task.clone())?;
             typed
                 .validate()
                 .map_err(|_| Error::bad("Generated task is invalid"))?;

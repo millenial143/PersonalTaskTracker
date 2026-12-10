@@ -13,7 +13,7 @@ const id = '79b85c73-2137-4550-9da2-e1b3e87d56fc';
 const stamp = '2026-12-09T10:00:00Z';
 const project = { project_id: id, name: 'Личное', canonical_path: '', availability: 'available', etag: 'project', diagnostics: [], project: { schema_version: 1, id, name: 'Личное', description: '', created_at: stamp, updated_at: stamp, archived_at: null, revision: 1 } };
 function task(title: string, inactive = false, done = false): TaskView {
-  const result = { task: { schema_version: 2, id: crypto.randomUUID(), project_id: id, parent_task_id: null, title, description: '', outcome: '', status: done ? 'done' as const : 'todo' as const, priority: 'none' as const, planned_on: null, due: null, tags: [], checklist: [], file_links: [], source: null, created_at: stamp, updated_at: stamp, completed_at: done ? stamp : null, deleted_at: null, revision: 1, extensions: { 'ltt.inactive': inactive } }, etag: title, availability: 'available' as const, committed: true, index_pending: false };
+  const result = { task: { schema_version: 2, id: crypto.randomUUID(), project_id: id, parent_task_id: null, title, description: '', outcome: '', status: done ? 'done' as const : 'todo' as const, priority: 'none' as const, planned_on: null, due: null, tags: [], checklist: [], file_links: [], source: null, created_at: stamp, updated_at: stamp, completed_at: done ? stamp : null, deleted_at: null, revision: 1, extensions: { 'pts.inactive': inactive } }, etag: title, availability: 'available' as const, committed: true, index_pending: false };
   return result;
 }
 function page(tasks: TaskView[], next: string | null = null) { return { tasks: structuredClone(tasks), diagnostics: [], next_cursor: next, order_etag: 'order' }; }
@@ -100,14 +100,14 @@ describe('Inactive task categories', () => {
     const item = task('Меняет категорию'); api.listTasks.mockImplementation(async () => page([item]));
     await openProject(); await screen.findByRole('button', { name: item.task.title });
     await waitFor(() => expect(api.getDashboard).toHaveBeenCalledWith(expect.objectContaining({ limit: 4 })));
-    item.task.extensions['ltt.inactive'] = true;
+    item.task.extensions['pts.inactive'] = true;
     await userEvent.click(screen.getByTitle('Обновить задачи'));
     await screen.findByRole('button', { name: 'Неактивные (1)' });
     expect(screen.queryByRole('list', { name: 'Открытые задачи' })).not.toBeInTheDocument();
     expect(screen.getByText('Нет активных задач верхнего уровня')).toBeVisible();
     await userEvent.click(screen.getByRole('button', { name: 'Неактивные (1)' }));
     expect(await screen.findByRole('button', { name: item.task.title })).toBeVisible();
-    item.task.extensions['ltt.inactive'] = false;
+    item.task.extensions['pts.inactive'] = false;
     await userEvent.click(screen.getByTitle('Обновить задачи'));
     expect(await screen.findByRole('list', { name: 'Открытые задачи' })).toBeVisible();
     await act(async () => { saveTaskPageSize(8, 'inactive'); });

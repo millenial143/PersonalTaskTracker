@@ -1,4 +1,4 @@
-package dev.ltt.mobile
+package dev.pts.mobile
 
 import android.Manifest
 import android.content.Context
@@ -76,7 +76,7 @@ class DeviceTests {
             testRepo.initialize(false)
             testRepo.connect(server.endpoint, "", server.token, "")
             assertEquals(server.token, testRepo.settings.load()?.token)
-            val stored = context.getSharedPreferences("ltt.$namespace", Context.MODE_PRIVATE).all.toString()
+            val stored = context.getSharedPreferences("pts.$namespace", Context.MODE_PRIVATE).all.toString()
             assertFalse(stored.contains(server.token))
             val row = testRepo.createDraft("task", server.projectId)
             writePcm(testRepo, row.id)

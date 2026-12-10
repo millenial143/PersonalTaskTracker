@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sync API — Local Task Tracker</title>
+<title>Sync API — Personal Tracking System</title>
 <style>
 :root { color-scheme: light dark; font: 16px/1.5 system-ui,sans-serif; }
 body { max-width: 1000px; margin: auto; padding: 28px 20px; }
@@ -16,7 +16,7 @@ pre { overflow: auto; padding: 12px; background: #8881; white-space: pre-wrap; o
 </style>
 </head>
 <body>
-<h1>Local Task Tracker · Sync API</h1>
+<h1>Personal Tracking System · Sync API</h1>
 <p>Синхронизация базы, загрузка аудио и файлы дневника. Документация работает без внешних ресурсов и не обращается к пользовательским данным.</p>
 <p><a href="/openapi.json">Скачать OpenAPI 3.0.3</a> · <a href="#schemas">Схемы данных</a></p>
 <p>Все операции с данными требуют <code>Authorization: Bearer &lt;device-key&gt;</code>. Ключи устройств выпускаются и отзываются через CLI контейнера. Роль <code>mobile</code> получает проекты и работает с записями; база и файлы дневника доступны роли <code>desktop</code>. Публичны только технические маршруты <code>/health</code>, <code>/docs</code> и <code>/openapi.json</code>.</p>

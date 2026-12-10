@@ -1,4 +1,4 @@
-package dev.ltt.mobile
+package dev.pts.mobile
 
 import android.Manifest
 import android.content.Intent
@@ -109,7 +109,7 @@ fun TrackerScreen(activity: ComponentActivity, initialTab: Int = 0, navigationEv
     MaterialTheme(colorScheme = Palette) {
         Scaffold(containerColor = Palette.background, topBar = {
             Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 24.dp, vertical = 16.dp)) {
-                Text("Personal Task Tracker", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text("Personal Tracking System", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text("Идеи под рукой", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }, bottomBar = {
@@ -232,6 +232,6 @@ private fun SettingsPanel(activity: ComponentActivity, repo: Repository, connect
         Text("Место на устройстве", style = MaterialTheme.typography.titleLarge)
         Text("Можно удалить локальное аудио, которое сервер уже надёжно сохранил. Черновики и неотправленные записи останутся.", style = MaterialTheme.typography.bodyMedium)
         OutlinedButton(onClick = { action { repo.clearSent() } }, enabled = !busy, modifier = Modifier.fillMaxWidth().testTag("clear-sent")) { Text("Удалить отправленные записи") }
-        Text("Personal Task Tracker · ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Personal Tracking System · ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

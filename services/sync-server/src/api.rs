@@ -63,7 +63,7 @@ pub fn router(state: Shared) -> Router {
     Router::new()
         .route(
             "/health",
-            get(|| async { Json(json!({"status":"ok","service":"ltt-sync"})) }),
+            get(|| async { Json(json!({"status":"ok","service":"pts-sync"})) }),
         )
         .route("/docs", get(documentation))
         .route("/docs/", get(documentation))

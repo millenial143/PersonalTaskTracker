@@ -1,22 +1,22 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import styles from './App.module.css';
 
-export const TASK_PAGE_SIZE_KEY = 'ltt.task-page-size';
-export const TASK_PAGE_SIZES_KEY = 'ltt.task-page-sizes';
+export const TASK_PAGE_SIZE_KEY = 'pts.task-page-size';
+export const TASK_PAGE_SIZES_KEY = 'pts.task-page-sizes';
 export const DEFAULT_TASK_PAGE_SIZE = 20;
 export const taskPageCategories = ['active', 'inactive', 'completed', 'dashboard'] as const;
 export type TaskPageCategory = typeof taskPageCategories[number];
 export type TaskPageSizes = Record<TaskPageCategory, number>;
 const labels: Record<TaskPageCategory, string> = { active: 'Открытые задачи', inactive: 'Неактивные задачи', completed: 'Завершённые задачи', dashboard: 'Задачи в обзоре' };
-const changed = 'ltt:task-page-size';
+const changed = 'pts:task-page-size';
 const valid = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 500;
 
 export function readTaskPageSize(category: TaskPageCategory = 'active'): number {
   try {
-    const legacy = Number(window.localStorage.getItem(TASK_PAGE_SIZE_KEY));
+    const legacy = Number(window.localStorage.getItem(TASK_PAGE_SIZE_KEY) ?? window.localStorage.getItem('ltt.task-page-size'));
     const fallback = valid(legacy) ? legacy : DEFAULT_TASK_PAGE_SIZE;
     try {
-      const saved = JSON.parse(window.localStorage.getItem(TASK_PAGE_SIZES_KEY) ?? 'null');
+      const saved = JSON.parse(window.localStorage.getItem(TASK_PAGE_SIZES_KEY) ?? window.localStorage.getItem('ltt.task-page-sizes') ?? 'null');
       return saved && typeof saved === 'object' && valid(saved[category]) ? saved[category] : fallback;
     } catch { return fallback; }
   } catch { return DEFAULT_TASK_PAGE_SIZE; }

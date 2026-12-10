@@ -1,4 +1,4 @@
-use ltt_service::{ensure_service, get_status, stop_service, write_probe};
+use pts_service::{ensure_service, get_status, stop_service, write_probe};
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Write},
@@ -21,7 +21,7 @@ fn private_tempdir() -> tempfile::TempDir {
 
 impl ServiceProcess {
     fn start(data: &Path) -> Self {
-        let child = Command::new(env!("CARGO_BIN_EXE_ltt"))
+        let child = Command::new(env!("CARGO_BIN_EXE_pts"))
             .args(["service", "--data-dir"])
             .arg(data)
             .stdin(Stdio::null())
@@ -74,7 +74,7 @@ fn real_process_round_trip_restart_and_single_writer() {
     let saved = write_probe(&data, "Сохраняется после перезапуска\n✓").unwrap();
     assert_eq!(saved.probe.as_ref().unwrap().revision, 1);
 
-    let mut duplicate = Command::new(env!("CARGO_BIN_EXE_ltt"))
+    let mut duplicate = Command::new(env!("CARGO_BIN_EXE_pts"))
         .args(["service", "--data-dir"])
         .arg(&data)
         .stdout(Stdio::null())
@@ -136,7 +136,7 @@ fn corrupt_and_symlink_probe_cannot_be_overwritten() {
 #[test]
 fn ensure_spawns_headless_and_does_not_duplicate() {
     let dir = private_tempdir();
-    let executable = PathBuf::from(env!("CARGO_BIN_EXE_ltt"));
+    let executable = PathBuf::from(env!("CARGO_BIN_EXE_pts"));
     let (first, second) = thread::scope(|scope| {
         let first = scope.spawn(|| ensure_service(&executable, dir.path()).unwrap());
         let second = scope.spawn(|| ensure_service(&executable, dir.path()).unwrap());
@@ -175,7 +175,7 @@ fn fifo_service_files_are_rejected_without_hanging() {
         let encoded = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
         // SAFETY: encoded is NUL-terminated and points to our private test path.
         assert_eq!(unsafe { libc::mkfifo(encoded.as_ptr(), 0o600) }, 0);
-        let child = Command::new(env!("CARGO_BIN_EXE_ltt"))
+        let child = Command::new(env!("CARGO_BIN_EXE_pts"))
             .args(["service", "--data-dir"])
             .arg(dir.path())
             .stdin(Stdio::null())
@@ -192,7 +192,7 @@ fn fifo_service_files_are_rejected_without_hanging() {
 
 #[test]
 fn tracker_complete_etag_idempotency_and_restart_through_real_service() {
-    use ltt_service::tracker_request;
+    use pts_service::tracker_request;
     let root = private_tempdir();
     let project = root.path().join("Проект с пробелами");
     std::fs::create_dir(&project).unwrap();
@@ -208,7 +208,7 @@ fn tracker_complete_etag_idempotency_and_restart_through_real_service() {
     let create = json!({"request_id":"12345678-1234-4234-8234-123456789002","project_id":id,"title":"  Реальная задача  "});
     let created = tracker_request(&data, "tasks.create", create.clone()).unwrap();
     assert_eq!(created["task"]["title"], "Реальная задача");
-    assert!(project.join(".ltt-project.json").exists());
+    assert!(project.join(".pts-project.json").exists());
     assert!(!project.join(".tasks/tasks").exists());
     let update = json!({"request_id":"12345678-1234-4234-8234-123456789003","project_id":id,"task_id":created["task"]["id"],"expected_etag":created["etag"],"patch":{"status":"done"}});
     let done = tracker_request(&data, "tasks.update", update.clone()).unwrap();
@@ -247,7 +247,7 @@ fn tracker_complete_etag_idempotency_and_restart_through_real_service() {
 
 #[test]
 fn tracker_busy_is_typed_and_arrives_before_client_timeout() {
-    use ltt_service::tracker_request;
+    use pts_service::tracker_request;
     let root = private_tempdir();
     let _service = ServiceProcess::start(root.path());
     let projects = tracker_request(root.path(), "projects.list", json!({})).unwrap();

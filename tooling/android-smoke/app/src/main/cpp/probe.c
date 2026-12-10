@@ -3,14 +3,14 @@
 #include <lame.h>
 
 JNIEXPORT jint JNICALL
-Java_dev_ltt_toolchainsmoke_NativeProbe_value(JNIEnv *env, jobject instance) {
+Java_dev_pts_toolchainsmoke_NativeProbe_value(JNIEnv *env, jobject instance) {
     (void)env;
     (void)instance;
     return 42;
 }
 
 JNIEXPORT jbyteArray JNICALL
-Java_dev_ltt_toolchainsmoke_NativeProbe_encodeMp3(JNIEnv *env, jobject instance, jshortArray input, jint rate) {
+Java_dev_pts_toolchainsmoke_NativeProbe_encodeMp3(JNIEnv *env, jobject instance, jshortArray input, jint rate) {
     (void)instance;
     const jsize samples = (*env)->GetArrayLength(env, input);
     if (samples <= 0 || samples > 16000 * 600 || rate != 16000) {

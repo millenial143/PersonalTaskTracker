@@ -9,7 +9,7 @@ mod sqlite_tests;
 pub mod sync;
 
 pub use database::{active_database_id, database_info};
-use ltt_domain::*;
+use pts_domain::*;
 use queries::compare_tasks;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -363,18 +363,7 @@ impl SqlStore<'_> {
         let path = root
             .to_str()
             .ok_or_else(|| ApiError::field("path", "Путь должен быть UTF-8"))?;
-        let marker_path = root.join(".ltt-project.json");
-        let marker = match fs::symlink_metadata(&marker_path) {
-            Ok(_) => Some(parse::<Marker>(&database::read_text(&marker_path, 4096)?)?),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(io(error)),
-        };
-        if marker.as_ref().is_some_and(|v| v.schema_version != 1) {
-            return Err(ApiError::new(
-                ErrorCode::UnsupportedSchema,
-                "Неизвестная версия маркера проекта",
-            ));
-        }
+        let marker = database::project_marker(&root)?;
         let legacy_path = root.join(".tasks/project.json");
         let legacy = if marker.is_none() && legacy_path.exists() {
             let p: Project = parse(&database::read_text(&legacy_path, 262144)?)?;

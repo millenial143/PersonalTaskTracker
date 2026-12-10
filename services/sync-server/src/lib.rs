@@ -105,6 +105,14 @@ impl State {
         })
     }
 }
+/// PTS is canonical; a present (even empty) value overrides the legacy name.
+pub fn env_value(name: &str) -> Option<String> {
+    std::env::var(name).ok().or_else(|| {
+        name.strip_prefix("PTS_")
+            .and_then(|suffix| std::env::var(format!("LTT_{suffix}")).ok())
+    })
+}
+
 pub fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }

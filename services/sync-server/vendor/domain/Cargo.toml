@@ -1,6 +1,6 @@
 [package]
-name = "ltt-domain"
-version = "0.7.0"
+name = "pts-domain"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.100"
 [dependencies]

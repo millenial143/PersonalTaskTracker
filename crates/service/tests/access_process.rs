@@ -1,4 +1,4 @@
-use ltt_service::{
+use pts_service::{
     ensure_profile_service, ensure_service, get_status, profile_request, stop_service,
     tracker_request,
 };
@@ -18,7 +18,7 @@ impl Drop for Fixture {
 fn raw_profile_rpc_cannot_bypass_tool_allowlist_and_stale_socket_recovers() {
     let f = Fixture {
         root: tempfile::tempdir().unwrap(),
-        app: PathBuf::from(env!("CARGO_BIN_EXE_ltt")),
+        app: PathBuf::from(env!("CARGO_BIN_EXE_pts")),
     };
     std::fs::set_permissions(f.root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     ensure_service(&f.app, f.root.path()).unwrap();

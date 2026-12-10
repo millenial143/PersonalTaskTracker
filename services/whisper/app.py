@@ -17,6 +17,10 @@ MODEL = None
 LOCK = asyncio.Lock()
 
 
+def setting(name: str, default: str = "") -> str:
+    return os.environ.get(name, os.environ.get(name.replace("PTS_", "LTT_", 1), default))
+
+
 def error(status, code, message):
     return JSONResponse(status_code=status, content={"error": {"code": code, "message": message, "retryable": status == 503}})
 
@@ -49,10 +53,10 @@ def decode_and_transcribe(source, output):
 @asynccontextmanager
 async def lifespan(_app):
     global MODEL
-    if not os.environ.get("LTT_ASR_KEY"):
-        raise RuntimeError("LTT_ASR_KEY is required")
+    if not setting("PTS_ASR_KEY"):
+        raise RuntimeError("PTS_ASR_KEY is required")
     from faster_whisper import WhisperModel
-    MODEL = WhisperModel(os.environ.get("LTT_MODEL_DIR", "/models/medium"), device="cpu", compute_type="int8", cpu_threads=2, num_workers=1, local_files_only=True)
+    MODEL = WhisperModel(setting("PTS_MODEL_DIR", "/models/medium"), device="cpu", compute_type="int8", cpu_threads=2, num_workers=1, local_files_only=True)
     yield
 
 
@@ -66,7 +70,7 @@ async def health():
 
 @app.post("/v1/transcribe")
 async def transcribe(request: Request):
-    expected = os.environ.get("LTT_ASR_KEY", "")
+    expected = setting("PTS_ASR_KEY")
     if not expected or not hmac.compare_digest(request.headers.get("authorization", "").encode(), ("Bearer " + expected).encode()):
         return error(401, "UNAUTHORIZED", "Valid ASR key required")
     if request.headers.get("content-type", "").split(";")[0] != "audio/mpeg":
@@ -74,7 +78,7 @@ async def transcribe(request: Request):
     if LOCK.locked():
         return error(503, "BUSY", "Speech service is busy")
     async with LOCK:
-        with tempfile.TemporaryDirectory(prefix="ltt-asr-") as temporary:
+        with tempfile.TemporaryDirectory(prefix="pts-asr-") as temporary:
             source, output = Path(temporary) / "input.mp3", Path(temporary) / "decoded.f32"
             size = 0
             try:

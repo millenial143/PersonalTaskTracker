@@ -58,7 +58,7 @@ fn manifest_path(root: &Path, settings: &Settings) -> Result<PathBuf> {
         .ok_or_else(|| error("Сервер не подключён"))?;
     Ok(root.join(format!(
         "sync-diary-{}.json",
-        ltt_storage::hash(format!("{id}:{}", settings.diary_folder).as_bytes())
+        pts_storage::hash(format!("{id}:{}", settings.diary_folder).as_bytes())
     )))
 }
 fn load(root: &Path, settings: &Settings) -> Result<Manifest> {
@@ -92,7 +92,7 @@ fn valid_name(name: &str) -> Result<()> {
         || !name.ends_with(".md")
         || name.contains(['/', '\\'])
         || name.chars().any(|c| c.is_control())
-        || name.starts_with(".ltt-")
+        || (name.starts_with(".pts-") || name.starts_with(".ltt-"))
     {
         return Err(error("Некорректное имя Markdown-файла"));
     }
@@ -129,7 +129,10 @@ fn id_from_text(text: &str) -> Option<Uuid> {
         if line == "---" {
             return id;
         }
-        if let Some(value) = line.strip_prefix("ltt_file_id:") {
+        if let Some(value) = line
+            .strip_prefix("pts_file_id:")
+            .or_else(|| line.strip_prefix("ltt_file_id:"))
+        {
             if id.is_some() {
                 return None;
             }
@@ -145,7 +148,7 @@ fn with_identity(id: Uuid, text: &str) -> Result<String> {
         }
         return Ok(text.into());
     }
-    Ok(format!("---\nltt_file_id: {id}\n---\n\n{text}"))
+    Ok(format!("---\npts_file_id: {id}\n---\n\n{text}"))
 }
 fn sync_directory(dir: &Path) -> Result<()> {
     File::open(dir)
@@ -153,7 +156,7 @@ fn sync_directory(dir: &Path) -> Result<()> {
         .map_err(|_| error("Не удалось сохранить папку дневника"))
 }
 fn digest(text: &str) -> String {
-    ltt_storage::hash(text.as_bytes())
+    pts_storage::hash(text.as_bytes())
 }
 fn scan(dir: &Path, known: &HashSet<Uuid>) -> Result<BTreeMap<Uuid, (String, String)>> {
     let mut result = BTreeMap::new();
@@ -162,7 +165,7 @@ fn scan(dir: &Path, known: &HashSet<Uuid>) -> Result<BTreeMap<Uuid, (String, Str
     {
         let entry = entry.map_err(|_| error("Не удалось прочитать папку"))?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if !name.ends_with(".md") || name.starts_with(".ltt-") {
+        if !name.ends_with(".md") || (name.starts_with(".pts-") || name.starts_with(".ltt-")) {
             continue;
         }
         count += 1;
@@ -212,7 +215,7 @@ fn publish(dir: &Path, name: &str, text: &str, expected: Option<&str>) -> Result
         return Err(error("Файл превышает 4 MiB"));
     }
     let target = dir.join(name);
-    let temp = dir.join(format!(".ltt-write-{}", Uuid::new_v4()));
+    let temp = dir.join(format!(".pts-write-{}", Uuid::new_v4()));
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -229,7 +232,7 @@ fn publish(dir: &Path, name: &str, text: &str, expected: Option<&str>) -> Result
             if digest(&read_file(&target)?) != hash {
                 return Err(conflict("Файл изменился во время синхронизации"));
             }
-            let backup = dir.join(format!(".ltt-previous-{}.md", Uuid::new_v4()));
+            let backup = dir.join(format!(".pts-previous-{}.md", Uuid::new_v4()));
             let a = CString::new(temp.as_os_str().as_encoded_bytes())
                 .map_err(|_| error("Некорректный путь"))?;
             let b = CString::new(target.as_os_str().as_encoded_bytes())
@@ -246,10 +249,10 @@ fn publish(dir: &Path, name: &str, text: &str, expected: Option<&str>) -> Result
             if status == 0 {
                 // The exact previous inode is retained even if an external editor
                 // replaced it between our CAS check and the exchange.
-                fs::rename(&temp,&backup).map_err(|_|error("Предыдущая версия осталась в .ltt-write; не удалось переместить её в архив"))?;
+                fs::rename(&temp,&backup).map_err(|_|error("Предыдущая версия осталась в .pts-write; не удалось переместить её в архив"))?;
                 if digest(&read_file(&backup)?) != hash {
                     return Err(conflict(
-                        "Параллельная правка сохранена в .ltt-previous-файле; проверьте обе версии",
+                        "Параллельная правка сохранена в .pts-previous-файле; проверьте обе версии",
                     ));
                 }
             } else {
@@ -339,7 +342,7 @@ fn preserve_conflict(
     current: Document,
 ) -> Result<()> {
     let id = current.file.id;
-    let copy = format!(".ltt-conflict-{id}-{}.md", current.file.revision);
+    let copy = format!(".pts-conflict-{id}-{}.md", current.file.revision);
     if let Some(text) = &current.text {
         let path = dir.join(&copy);
         if !path.exists() {
@@ -397,7 +400,7 @@ fn install(
             }
             fs::rename(
                 dir.join(&name),
-                dir.join(format!(".ltt-deleted-{id}-{}.md", Uuid::new_v4())),
+                dir.join(format!(".pts-deleted-{id}-{}.md", Uuid::new_v4())),
             )
             .map_err(|_| error("Не удалось переместить удалённый файл в локальный архив"))?;
         }
@@ -437,7 +440,7 @@ fn install(
             }
             fs::rename(
                 dir.join(&name),
-                dir.join(format!(".ltt-renamed-{id}-{}.md", Uuid::new_v4())),
+                dir.join(format!(".pts-renamed-{id}-{}.md", Uuid::new_v4())),
             )
             .map_err(|_| error("Не удалось завершить переименование"))?;
             target
@@ -546,7 +549,7 @@ pub(super) fn run(
     for (id, entry) in &m.entries {
         if !local.contains_key(id) && dir.join(&entry.local_name).exists() {
             return Err(conflict(
-                "Управляемый файл потерял ltt_file_id. Восстановите frontmatter перед синхронизацией",
+                "Управляемый файл потерял pts_file_id. Восстановите frontmatter перед синхронизацией",
             ));
         }
     }
@@ -684,6 +687,20 @@ pub(super) fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_diary_identity_remains_readable_without_rewriting() {
+        let id = Uuid::new_v4();
+        let text = format!("---\nltt_file_id: {id}\n---\n\nOld note");
+        assert_eq!(id_from_text(&text), Some(id));
+        assert_eq!(with_identity(id, &text).unwrap(), text);
+        assert!(with_identity(Uuid::new_v4(), &text).is_err());
+        assert!(
+            with_identity(id, "New note")
+                .unwrap()
+                .contains("pts_file_id:")
+        );
+    }
+
     fn settings(dir: &Path) -> Settings {
         Settings {
             server_id: Some(Uuid::new_v4()),
@@ -709,7 +726,7 @@ mod tests {
     #[test]
     fn publish_checks_cas_preserves_previous_inode_and_never_overwrites_foreign_file() {
         let dir = tempfile::Builder::new()
-            .prefix(".ltt-diary-test-")
+            .prefix(".pts-diary-test-")
             .tempdir_in(env!("CARGO_MANIFEST_DIR"))
             .unwrap();
         publish(dir.path(), "note.md", "original", None).unwrap();
@@ -724,7 +741,7 @@ mod tests {
             .filter(|e| {
                 e.file_name()
                     .to_string_lossy()
-                    .starts_with(".ltt-previous-")
+                    .starts_with(".pts-previous-")
             })
             .collect();
         assert_eq!(backups.len(), 1);
@@ -817,7 +834,7 @@ mod tests {
         .unwrap();
         assert!(!dir.path().join("note.md").exists());
         assert!(fs::read_dir(dir.path()).unwrap().flatten().any(|e| {
-            e.file_name().to_string_lossy().starts_with(".ltt-deleted-")
+            e.file_name().to_string_lossy().starts_with(".pts-deleted-")
                 && fs::read_to_string(e.path()).unwrap() == local
         }));
     }

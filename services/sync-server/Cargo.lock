@@ -691,8 +691,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
-name = "ltt-domain"
-version = "0.7.0"
+name = "pts-domain"
+version = "0.8.0"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -704,14 +704,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "ltt-sync-server"
+name = "pts-sync-server"
 version = "0.1.0"
 dependencies = [
  "axum",
  "chrono",
  "futures-util",
  "libc",
- "ltt-domain",
+ "pts-domain",
  "reqwest",
  "rusqlite",
  "serde",

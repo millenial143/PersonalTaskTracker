@@ -1,4 +1,4 @@
-package dev.ltt.mobile
+package dev.pts.mobile
 
 import java.net.URI
 

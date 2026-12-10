@@ -1,4 +1,4 @@
-package dev.ltt.mobile
+package dev.pts.mobile
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
@@ -14,8 +14,12 @@ import org.json.JSONObject
 data class ConnectionSettings(val endpoint: String, val token: String, val caPem: String = "", val serverId: String = "", val databaseId: String = "")
 
 class SecureSettings(context: Context, private val namespace: String = "connection") {
-    private val prefs = context.getSharedPreferences("ltt.$namespace", Context.MODE_PRIVATE)
-    private val alias = "dev.ltt.mobile.$namespace"
+    private val primaryPrefs = context.getSharedPreferences("pts.$namespace", Context.MODE_PRIVATE)
+    private val legacyPrefs = context.getSharedPreferences("ltt.$namespace", Context.MODE_PRIVATE)
+    // Existing encrypted settings must keep the original Keystore key identity.
+    private val usesLegacy = !primaryPrefs.contains("encrypted") && legacyPrefs.contains("encrypted")
+    private val prefs = if (usesLegacy) legacyPrefs else primaryPrefs
+    private val alias = if (usesLegacy) "dev.ltt.mobile.$namespace" else "dev.pts.mobile.$namespace"
     private fun key(): SecretKey = synchronized(KEY_LOCK) {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (store.getKey(alias, null) as? SecretKey)?.let { return@synchronized it }

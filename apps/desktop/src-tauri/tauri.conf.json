@@ -1,9 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Local Task Tracker",
-  "version": "0.7.0",
+  "productName": "Personal Tracking System",
+  "version": "0.8.0",
   "identifier": "io.localtasktracker.stage2",
-  "mainBinaryName": "ltt-desktop",
+  "mainBinaryName": "pts-desktop",
   "build": {
     "beforeDevCommand": {
       "script": "npm run dev",
@@ -21,7 +21,7 @@
       {
         "label": "main",
         "dragDropEnabled": false,
-        "title": "Local Task Tracker",
+        "title": "Personal Tracking System",
         "width": 1120,
         "height": 780,
         "minWidth": 960,

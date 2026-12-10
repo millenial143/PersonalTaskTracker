@@ -229,7 +229,7 @@ export function Tracker({ databaseSession }: { databaseSession?: DatabaseSession
 
   return <div className={styles.app}>
     <aside className={styles.sidebar} aria-label="Проекты">
-      <div className={styles.brand}><span className={styles.brandMark}><Check size={20} /></span><span>Local Task Tracker</span></div>
+      <div className={styles.brand}><span className={styles.brandMark}><Check size={20} /></span><span>Personal Tracking System</span></div>
       <nav className={styles.overviewNav} aria-label="Общие представления">
         {([['today', Sun], ['upcoming', CalendarDays], ['all', ListTodo]] as const).map(([view, Icon]) => <button key={view} type="button" className={`${styles.projectButton} ${overview === view ? styles.selected : ''}`} aria-current={overview === view ? 'page' : undefined} disabled={writing} onClick={() => selectOverview(view)}><Icon size={18} /><span>{overviewNames[view]}</span></button>)}
       </nav>

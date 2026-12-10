@@ -1,4 +1,4 @@
-# Personal Task Tracker для Android
+# Personal Tracking System для Android
 
 Нативный клиент первой версии: проекты, голосовые задачи, дневник и подключение к собственному серверу. Требуется Android 8.0 / API26 или новее. Точный контракт — [SYNC_API.md](../../docs/SYNC_API.md), сценарии — [MOBILE_SYNC_SPEC.md](../../docs/MOBILE_SYNC_SPEC.md).
 
@@ -14,7 +14,7 @@
 
 Для агента команды вызываются по абсолютному пути. `build` собирает настоящий debug APK; `check` также запускает JVM-тесты и собирает instrumentation APK. Первый запуск Gradle загружает библиотеки, `--offline` использует прогретый кеш. Инструменты и результаты Gradle находятся в `.cache/mobile-tools/mobile-app/`; системная Java не меняется. Скрипт не устанавливает SDK автоматически.
 
-APK для установки: `artifacts/mobile/PersonalTaskTracker-debug.apk`; рядом SHA-256. Это устанавливаемая сборка разработки. В APK нет адреса пользовательского сервера или ключей. Для последующих обновлений сохраняйте `.cache/mobile-tools/mobile-app/debug.keystore`: другой ключ не позволит установить обновление поверх старого приложения. Не удаляйте приложение с неотправленными записями ради смены подписи.
+APK для установки: `artifacts/mobile/PersonalTrackingSystem-debug.apk`; рядом SHA-256. Это устанавливаемая сборка разработки. В APK нет адреса пользовательского сервера или ключей. Для последующих обновлений сохраняйте `.cache/mobile-tools/mobile-app/debug.keystore`: другой ключ не позволит установить обновление поверх старого приложения. Не удаляйте приложение с неотправленными записями ради смены подписи.
 
 ## Запуск Android на ПК
 
@@ -24,7 +24,7 @@ APK для установки: `artifacts/mobile/PersonalTaskTracker-debug.apk`;
 
 Команда устанавливает готовый APK и открывает приложение в видимом эмуляторе. Сборка не запускается: при отсутствии APK сначала выполните `./mobile.sh build`. Нужны графическая Linux-сессия, подготовленный API36 emulator и доступ к KVM. Окно остаётся открытым после завершения команды; закройте его крестиком. Повторный запуск использует то же окно и обновляет APK с сохранением данных. Ctrl-C во время первого запуска отменяет запуск нового окна; уже открытое окно не закрывается при ошибке повторного запуска.
 
-Ручной AVD `ltt_mobile_user_api36` хранится отдельно от тестового `ltt_mobile_api36`: настройки подключения, черновики и записи сохраняются между запусками. Проверки `emulator-check` его не очищают. Ручной режим использует adb-порт 15048 и emulator-порты 5592/5593. Лог запуска — `artifacts/mobile/manual-emulator.log`.
+Ручной AVD `pts_mobile_user_api36` хранится отдельно от тестового `pts_mobile_api36`: настройки подключения, черновики и записи сохраняются между запусками. Проверки `emulator-check` его не очищают. Ручной режим использует adb-порт 15048 и emulator-порты 5592/5593. Лог запуска — `artifacts/mobile/manual-emulator.log`.
 
 Ввод с микрофона ПК включается при запуске. Разрешите приложению доступ к микрофону при первой записи. Если звук не поступает, откройте меню эмулятора **Extended controls → Microphone → Virtual microphone uses host audio input**, включите его и проверьте выбранный микрофон в настройках звука Linux.
 
@@ -71,3 +71,5 @@ APK для установки: `artifacts/mobile/PersonalTaskTracker-debug.apk`;
 Публичные зависимости LAME закреплены в `prepare-android.sh`; LGPL-текст включён в assets APK. LAME собирается отдельной динамической библиотекой, точные исходники доступны через `prepare-android.sh dependency-install`.
 
 Требования foreground microphone service: [Android Developers](https://developer.android.com/about/versions/14/changes/fgs-types-required). Очередь использует [уникальные цепочки WorkManager](https://developer.android.com/reference/androidx/work/WorkManager) с повторными попытками.
+
+Совместимость при обновлении: код использует namespace `dev.pts.mobile`, а Android application ID `dev.ltt.mobile` сохранён для доступа к существующим записям, Room и ключам. Старые зашифрованные настройки читаются с исходным ключом; ранее поставленные в очередь WorkManager задания получают совместимые классы через фабрику. Скрипт запуска переиспользует существующий `ltt_mobile_user_api36`; новые установки создают `pts_mobile_user_api36`. До новой сборки можно запустить сохранённый `PersonalTaskTracker-debug.apk`.

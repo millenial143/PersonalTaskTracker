@@ -1,6 +1,6 @@
 //! Owner-managed MCP profiles. Credentials never enter owner API responses.
 use super::*;
-use ltt_domain::*;
+use pts_domain::*;
 use uuid::Uuid;
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -42,7 +42,7 @@ pub(super) fn denied() -> ApiError {
         "Нет доступа к операции или проекту",
     )
 }
-fn private_json<T: serde::de::DeserializeOwned>(path: &Path) -> ltt_domain::Result<T> {
+fn private_json<T: serde::de::DeserializeOwned>(path: &Path) -> pts_domain::Result<T> {
     let mut bytes = vec![];
     safe_open(path, false, false)
         .map_err(err)?
@@ -54,14 +54,14 @@ fn private_json<T: serde::de::DeserializeOwned>(path: &Path) -> ltt_domain::Resu
     }
     decode(strict_json(&bytes)?)
 }
-fn write_json<T: Serialize>(path: &Path, value: &T) -> ltt_domain::Result<()> {
+fn write_json<T: Serialize>(path: &Path, value: &T) -> pts_domain::Result<()> {
     let b = serde_json::to_vec_pretty(value).map_err(err)?;
     if b.len() > 4 * 1024 * 1024 {
         return Err(err("Превышен размер настроек доступа"));
     }
     atomic_write(path, &b).map_err(err)
 }
-fn load(paths: &Paths) -> ltt_domain::Result<Profiles> {
+fn load(paths: &Paths) -> pts_domain::Result<Profiles> {
     let p = paths.data.join("profiles.json");
     match fs::symlink_metadata(&p) {
         Ok(_) => private_json(&p),
@@ -69,21 +69,21 @@ fn load(paths: &Paths) -> ltt_domain::Result<Profiles> {
         Err(e) => Err(err(e)),
     }
 }
-pub(super) fn database_context(paths: &Paths) -> ltt_domain::Result<String> {
-    ltt_storage::Store::new(&paths.data)?.request("database.get", json!({}))?["context"]
+pub(super) fn database_context(paths: &Paths) -> pts_domain::Result<String> {
+    pts_storage::Store::new(&paths.data)?.request("database.get", json!({}))?["context"]
         .as_str()
         .map(str::to_owned)
         .ok_or_else(|| err("База не вернула идентификатор контекста"))
 }
 // Old installations have no binding map. Bind them before any database switch,
 // not on their first request against an unrelated newly selected database.
-pub(super) fn prepare_database_bindings(paths: &Paths) -> ltt_domain::Result<()> {
+pub(super) fn prepare_database_bindings(paths: &Paths) -> pts_domain::Result<()> {
     prepare_bindings(paths, false)
 }
-pub(super) fn prepare_database_switch(paths: &Paths) -> ltt_domain::Result<()> {
+pub(super) fn prepare_database_switch(paths: &Paths) -> pts_domain::Result<()> {
     prepare_bindings(paths, true)
 }
-fn prepare_bindings(paths: &Paths, recovery: bool) -> ltt_domain::Result<()> {
+fn prepare_bindings(paths: &Paths, recovery: bool) -> pts_domain::Result<()> {
     let mut state = load(paths)?;
     if state
         .profiles
@@ -96,7 +96,7 @@ fn prepare_bindings(paths: &Paths, recovery: bool) -> ltt_domain::Result<()> {
         Ok(context) => context,
         Err(_) if recovery => format!(
             "unavailable:{}",
-            ltt_storage::hash(paths.data.to_string_lossy().as_bytes())
+            pts_storage::hash(paths.data.to_string_lossy().as_bytes())
         ),
         Err(error) => return Err(error),
     };
@@ -108,18 +108,18 @@ fn prepare_bindings(paths: &Paths, recovery: bool) -> ltt_domain::Result<()> {
     }
     write_json(&paths.data.join("profiles.json"), &state)
 }
-fn binding_matches(paths: &Paths, state: &Profiles, id: Uuid) -> ltt_domain::Result<bool> {
+fn binding_matches(paths: &Paths, state: &Profiles, id: Uuid) -> pts_domain::Result<bool> {
     Ok(state.database_bindings.get(&id) == Some(&database_context(paths)?))
 }
-fn connected_projects(paths: &Paths) -> ltt_domain::Result<std::collections::BTreeSet<Uuid>> {
+fn connected_projects(paths: &Paths) -> pts_domain::Result<std::collections::BTreeSet<Uuid>> {
     let catalog: ProjectsList =
-        decode(ltt_storage::Store::new(&paths.data)?.request("projects.list", json!({}))?)?;
+        decode(pts_storage::Store::new(&paths.data)?.request("projects.list", json!({}))?)?;
     Ok(catalog.projects.into_iter().map(|p| p.project_id).collect())
 }
 // Reconcile before returning owner settings or authorizing MCP requests. A crash
 // after connecting a project cannot permanently miss its automatic grant, and
 // discovery/import use the same catalog without exposing an owner operation to MCP.
-fn reconcile_projects(paths: &Paths) -> ltt_domain::Result<Profiles> {
+fn reconcile_projects(paths: &Paths) -> pts_domain::Result<Profiles> {
     let mut state = load(paths)?;
     if !state
         .profiles
@@ -171,7 +171,7 @@ fn credential_path(paths: &Paths, id: Uuid) -> PathBuf {
         .join("profile-credentials")
         .join(format!("{id}.token"))
 }
-pub(super) fn credential(paths: &Paths, id: &str) -> ltt_domain::Result<String> {
+pub(super) fn credential(paths: &Paths, id: &str) -> pts_domain::Result<String> {
     let id = Uuid::parse_str(id).map_err(|_| denied())?;
     private_dir(&paths.data.join("profile-credentials")).map_err(err)?;
     let mut value = String::new();
@@ -185,7 +185,7 @@ pub(super) fn credential(paths: &Paths, id: &str) -> ltt_domain::Result<String> 
     }
     Ok(value)
 }
-pub(super) fn profile(paths: &Paths, id: Uuid) -> ltt_domain::Result<AccessProfile> {
+pub(super) fn profile(paths: &Paths, id: Uuid) -> pts_domain::Result<AccessProfile> {
     load(paths)?
         .profiles
         .into_iter()
@@ -196,7 +196,7 @@ pub(super) fn authenticate(
     paths: &Paths,
     id: &str,
     secret: &str,
-) -> ltt_domain::Result<AccessProfile> {
+) -> pts_domain::Result<AccessProfile> {
     let id = Uuid::parse_str(id).map_err(|_| denied())?;
     if credential(paths, &id.to_string())? != secret {
         return Err(denied());
@@ -207,7 +207,7 @@ pub(super) fn authenticate(
     }
     Ok(p)
 }
-fn view(paths: &Paths, p: AccessProfile) -> ltt_domain::Result<ProfileView> {
+fn view(paths: &Paths, p: AccessProfile) -> pts_domain::Result<ProfileView> {
     let path = paths
         .data
         .join("profile-audit")
@@ -218,14 +218,14 @@ fn view(paths: &Paths, p: AccessProfile) -> ltt_domain::Result<ProfileView> {
         Audit::default()
     };
     Ok(ProfileView {
-        etag: ltt_storage::hash(&serde_json::to_vec(&p).unwrap()),
+        etag: pts_storage::hash(&serde_json::to_vec(&p).unwrap()),
         profile: p,
         last_used_at: audit.last_used_at,
         last_error: audit.last_error,
     })
 }
 pub(super) fn audit(paths: &Paths, id: Uuid, error: Option<&ApiError>) {
-    let result = (|| -> ltt_domain::Result<()> {
+    let result = (|| -> pts_domain::Result<()> {
         let dir = paths.data.join("profile-audit");
         private_dir(&dir).map_err(err)?;
         let code = error.map(|e| {
@@ -247,13 +247,13 @@ pub(super) fn audit(paths: &Paths, id: Uuid, error: Option<&ApiError>) {
         eprintln!("profile audit unavailable");
     }
 }
-fn validate_settings(paths: &Paths, name: &str, ids: &mut Vec<Uuid>) -> ltt_domain::Result<()> {
+fn validate_settings(paths: &Paths, name: &str, ids: &mut Vec<Uuid>) -> pts_domain::Result<()> {
     if name.trim().is_empty() || name.chars().count() > 100 {
         return Err(ApiError::field("name", "Название профиля: 1..100 символов"));
     }
     ids.sort();
     ids.dedup();
-    let known = ltt_storage::Store::new(&paths.data)?.request("projects.list", json!({}))?;
+    let known = pts_storage::Store::new(&paths.data)?.request("projects.list", json!({}))?;
     for id in ids {
         if !known["projects"]
             .as_array()
@@ -270,7 +270,7 @@ pub(super) fn owner_request(
     paths: &Paths,
     method: &str,
     params: Value,
-) -> ltt_domain::Result<Value> {
+) -> pts_domain::Result<Value> {
     prepare_database_bindings(paths)?;
     let params = match method {
         "access.create" => {
@@ -300,7 +300,7 @@ pub(super) fn owner_request(
                 .into_iter()
                 .filter(|p| state.database_bindings.get(&p.id) == Some(&context))
                 .map(|p| view(paths, p))
-                .collect::<ltt_domain::Result<_>>()?
+                .collect::<pts_domain::Result<_>>()?
         }));
     }
     let request_id = params
@@ -448,7 +448,7 @@ pub(super) fn owner_request(
     }
     Ok(json!(result))
 }
-fn replay(receipt: &Receipt, method: &str, params: &Value) -> ltt_domain::Result<Value> {
+fn replay(receipt: &Receipt, method: &str, params: &Value) -> pts_domain::Result<Value> {
     let mut recorded = receipt.params.clone();
     if matches!(receipt.method.as_str(), "access.create" | "access.update")
         && let Some(recorded) = recorded.as_object_mut()
@@ -463,7 +463,7 @@ fn replay(receipt: &Receipt, method: &str, params: &Value) -> ltt_domain::Result
     }
     Ok(json!(receipt.result))
 }
-fn check_etag(paths: &Paths, p: &AccessProfile, etag: &str) -> ltt_domain::Result<()> {
+fn check_etag(paths: &Paths, p: &AccessProfile, etag: &str) -> pts_domain::Result<()> {
     let current = view(paths, p.clone())?;
     if current.etag != etag {
         let mut e = ApiError::new(ErrorCode::Conflict, "Настройки профиля изменены");
@@ -478,7 +478,7 @@ pub(super) fn authorize(
     id: Uuid,
     method: &str,
     params: &mut Value,
-) -> ltt_domain::Result<AccessProfile> {
+) -> pts_domain::Result<AccessProfile> {
     prepare_database_bindings(paths)?;
     let state = reconcile_projects(paths)?;
     if !binding_matches(paths, &state, id)? {
@@ -654,7 +654,7 @@ mod tests {
     fn connect_project(paths: &Paths, name: &str) -> Uuid {
         let folder = paths.data.join(name);
         fs::create_dir_all(&folder).unwrap();
-        let result = ltt_storage::Store::new(&paths.data)
+        let result = pts_storage::Store::new(&paths.data)
             .unwrap()
             .request(
                 "projects.connect",
@@ -805,7 +805,7 @@ mod tests {
     fn auto_add_stays_bound_to_original_database() {
         let (_root, paths, personal) = setup();
         let first = create_auto(&paths, &[personal], true);
-        let store = ltt_storage::Store::new(&paths.data).unwrap();
+        let store = pts_storage::Store::new(&paths.data).unwrap();
         let initial = store.request("database.get", json!({})).unwrap();
         prepare_database_switch(&paths).unwrap();
         store
@@ -920,7 +920,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let paths = Paths::new(dir.path(), true).unwrap();
-        let projects = ltt_storage::Store::new(dir.path())
+        let projects = pts_storage::Store::new(dir.path())
             .unwrap()
             .request("projects.list", json!({}))
             .unwrap();

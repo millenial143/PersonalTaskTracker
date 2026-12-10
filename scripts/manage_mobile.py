@@ -24,7 +24,9 @@ SOURCE = ROOT / "apps/mobile"
 STAGE = TOOLS / "mobile-app"
 ARTIFACTS = ROOT / "artifacts/mobile"
 SDK = TOOLS / "android-sdk"
-PACKAGE = "dev.ltt.mobile"
+PACKAGE = "dev.ltt.mobile"  # Stable Android installation identity for existing user data.
+NAMESPACE = "dev.pts.mobile"
+COMPONENT = PACKAGE + "/" + NAMESPACE + ".MainActivity"
 SPEC = importlib.util.spec_from_file_location("android_setup", ROOT / "scripts/setup_android.py")
 assert SPEC and SPEC.loader
 SETUP = importlib.util.module_from_spec(SPEC)
@@ -40,7 +42,7 @@ def run(args: list[str | Path], *, env: dict[str, str] | None = None, timeout: i
 
 def environment() -> dict[str, str]:
     env = SETUP.environment()
-    env["LTT_LAME_SOURCE_DIR"] = str(TOOLS / "sources/lame-3.100")
+    env["PTS_LAME_SOURCE_DIR"] = str(TOOLS / "sources/lame-3.100")
     return env
 
 
@@ -69,7 +71,7 @@ def prepare_stage() -> None:
     license_path.mkdir(parents=True, exist_ok=True)
     shutil.copy2(TOOLS / "sources/lame-3.100/COPYING", license_path / "COPYING")
     if not (STAGE / "debug.keystore").exists():
-        run([TOOLS / "jdk-17/bin/keytool", "-genkeypair", "-noprompt", "-keystore", STAGE / "debug.keystore", "-storepass", "android", "-keypass", "android", "-alias", "androiddebugkey", "-dname", "CN=LTT Debug,O=LTT,C=US", "-keyalg", "RSA", "-keysize", "2048", "-validity", "10000", "-storetype", "JKS"], env=environment())
+        run([TOOLS / "jdk-17/bin/keytool", "-genkeypair", "-noprompt", "-keystore", STAGE / "debug.keystore", "-storepass", "android", "-keypass", "android", "-alias", "androiddebugkey", "-dname", "CN=PTS Debug,O=PTS,C=US", "-keyalg", "RSA", "-keysize", "2048", "-validity", "10000", "-storetype", "JKS"], env=environment())
 
 
 def build(offline: bool, tests: bool) -> None:
@@ -79,17 +81,19 @@ def build(offline: bool, tests: bool) -> None:
     apk = STAGE / "app/build/outputs/apk/debug/app-debug.apk"
     run([SDK / "build-tools/35.0.0/apksigner", "verify", apk], env=environment())
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
-    temporary = ARTIFACTS / "PersonalTaskTracker-debug.apk.part"
+    temporary = ARTIFACTS / "PersonalTrackingSystem-debug.apk.part"
     shutil.copy2(apk, temporary)
-    temporary.replace(ARTIFACTS / "PersonalTaskTracker-debug.apk")
+    temporary.replace(ARTIFACTS / "PersonalTrackingSystem-debug.apk")
     digest = hashlib.sha256(apk.read_bytes()).hexdigest()
-    (ARTIFACTS / "PersonalTaskTracker-debug.apk.sha256").write_text(digest + "  PersonalTaskTracker-debug.apk\n")
-    print(f"Product APK: {ARTIFACTS / 'PersonalTaskTracker-debug.apk'}\nSHA256: {digest}", flush=True)
+    (ARTIFACTS / "PersonalTrackingSystem-debug.apk.sha256").write_text(digest + "  PersonalTrackingSystem-debug.apk\n")
+    print(f"Product APK: {ARTIFACTS / 'PersonalTrackingSystem-debug.apk'}\nSHA256: {digest}", flush=True)
 
 
 def manual_emulator(args: argparse.Namespace) -> None:
     """Launch the persistent user AVD; test commands use a different AVD/adb."""
-    apk = ARTIFACTS / "PersonalTaskTracker-debug.apk"
+    apk = ARTIFACTS / "PersonalTrackingSystem-debug.apk"
+    if not apk.is_file() and (ARTIFACTS / "PersonalTaskTracker-debug.apk").is_file():
+        apk = ARTIFACTS / "PersonalTaskTracker-debug.apk"  # Retained pre-PTS build.
     if not apk.is_file():
         raise RuntimeError("Готовый APK не найден. Сначала выполните mobile.sh build")
     if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
@@ -100,7 +104,9 @@ def manual_emulator(args: argparse.Namespace) -> None:
         raise RuntimeError("Нужны подготовленный Android API36 emulator и доступ к /dev/kvm; см. docs/ANDROID_TOOLCHAIN.md")
     env = environment()
     env.update({"ANDROID_ADB_SERVER_PORT": "15048", "ADB_SERVER_SOCKET": "tcp:localhost:15048", "QT_QPA_PLATFORM": "xcb"})
-    avd_name = "ltt_mobile_user_api36"
+    avd_name = "pts_mobile_user_api36"
+    if not (TOOLS / "android-avd" / (avd_name + ".avd")).exists() and (TOOLS / "android-avd/ltt_mobile_user_api36.avd").exists():
+        avd_name = "ltt_mobile_user_api36"  # Reuse recordings and settings; do not move a running AVD.
     avd = TOOLS / "android-avd" / (avd_name + ".avd")
     adb = [SDK / "platform-tools/adb", "-P", "15048"]
     serial = [*adb, "-s", "emulator-5592"]
@@ -152,7 +158,8 @@ def manual_emulator(args: argparse.Namespace) -> None:
                 microphone_enabled = False
             if not microphone_enabled:
                 print("Включите микрофон в Extended controls → Microphone → Virtual microphone uses host audio input", flush=True)
-            launched = run([*serial, "shell", "am", "start", "-W", "-n", PACKAGE + "/.MainActivity"], env=env, timeout=30, capture=True)
+            component = PACKAGE + "/.MainActivity" if apk.name == "PersonalTaskTracker-debug.apk" else COMPONENT
+            launched = run([*serial, "shell", "am", "start", "-W", "-n", component], env=env, timeout=30, capture=True)
             launch_output = (launched.stdout + launched.stderr).decode(errors="replace")
             if "Error:" in launch_output or "Status: ok" not in launch_output:
                 raise RuntimeError("Android не подтвердил открытие приложения: " + launch_output.strip()[:500])
@@ -182,7 +189,7 @@ def emulator(args: argparse.Namespace) -> None:
     runtime = TOOLS / "mobile-runtime-home"
     runtime.mkdir(parents=True, exist_ok=True)
     env.update({"HOME": str(runtime), "ANDROID_ADB_SERVER_PORT": "15047", "ADB_SERVER_SOCKET": "tcp:localhost:15047"})
-    avd_name = "ltt_mobile_api36"
+    avd_name = "pts_mobile_api36"
     avd = TOOLS / "android-avd" / (avd_name + ".avd")
     if not avd.exists():
         run([SDK / "cmdline-tools/19.0/bin/avdmanager", "create", "avd", "--name", avd_name, "--path", avd, "--package", "system-images;android-36;google_apis;x86_64"], env=env, input_bytes=b"no\n")
@@ -235,7 +242,7 @@ def emulator(args: argparse.Namespace) -> None:
             if args.command != "emulator-e2e":
                 instrument(serial, env, "PersistenceSeedTest", [], 60)
                 run([*serial, "shell", "am", "force-stop", PACKAGE], env=env)
-                run([*serial, "shell", "am", "start", "-W", "-n", PACKAGE + "/.MainActivity"], env=env)
+                run([*serial, "shell", "am", "start", "-W", "-n", COMPONENT], env=env)
                 instrument(serial, env, "PersistenceVerifyTest", [], 60)
                 report["process_restart"] = "passed"
             report["passed"] = True
@@ -251,7 +258,7 @@ def emulator(args: argparse.Namespace) -> None:
 
 
 def instrument(serial: list, env: dict, cls: str, extra: list, timeout: int) -> str:
-    remote = ["am", "instrument", "-w", "-e", "class", f"{PACKAGE}.{cls}", *extra, PACKAGE + ".test/androidx.test.runner.AndroidJUnitRunner"]
+    remote = ["am", "instrument", "-w", "-e", "class", f"{NAMESPACE}.{cls}", *extra, PACKAGE + ".test/androidx.test.runner.AndroidJUnitRunner"]
     result = run([*serial, "shell", shlex.join(remote)], env=env, timeout=timeout, capture=True)
     output = result.stdout.decode(errors="replace")
     print(output, flush=True)
@@ -263,7 +270,7 @@ def instrument(serial: list, env: dict, cls: str, extra: list, timeout: int) -> 
 
 def screenshots(serial: list, env: dict) -> None:
     for tab, name in enumerate(("tasks", "diary", "settings")):
-        run([*serial, "shell", "am", "start", "-W", "-n", PACKAGE + "/.MainActivity", "--ei", "start_tab", str(tab)], env=env)
+        run([*serial, "shell", "am", "start", "-W", "-n", COMPONENT, "--ei", "start_tab", str(tab)], env=env)
         time.sleep(1)
         with (ARTIFACTS / (name + ".png")).open("wb") as image:
             subprocess.run([str(x) for x in [*serial, "exec-out", "screencap", "-p"]], env=env, stdout=image, check=True, timeout=20)

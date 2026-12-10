@@ -18,11 +18,11 @@ def require(condition, message):
 def run(app, project_base):
     require(app.is_absolute() and app.is_file(), "--app must be an existing absolute executable path")
     require(project_base.is_dir(), "--project-base must be an existing directory")
-    with tempfile.TemporaryDirectory(prefix="ltt-portable-data-", dir="/tmp") as data_tmp, \
+    with tempfile.TemporaryDirectory(prefix="pts-portable-data-", dir="/tmp") as data_tmp, \
             tempfile.TemporaryDirectory(prefix="portable-smoke-", dir=project_base) as project_tmp:
         data, fixtures = Path(data_tmp), Path(project_tmp).resolve()
-        env = {**os.environ, "LTT_DATA_DIR": str(data)}
-        command = [str(app), "--ltt-cli"]
+        env = {**os.environ, "PTS_DATA_DIR": str(data)}
+        command = [str(app), "--pts-cli"]
 
         def cli(action, *args, timeout=60):
             result = subprocess.run([*command, action, "--data-dir", str(data), *args],
@@ -75,7 +75,7 @@ def run(app, project_base):
                 project_id = connected["project"]["id"]
                 task = mutate("tasks.create", project_id=project_id, title="Portable fixture task",
                               description="Preserve description", planned_on="2027-01-02")["task"]
-                marker = json.loads((project / ".ltt-project.json").read_text())
+                marker = json.loads((project / ".pts-project.json").read_text())
                 require(marker["project_id"] == project_id, "Project marker ID mismatch")
                 require(not (project / ".tasks/tasks").exists(), "New tasks leaked into project folder")
 

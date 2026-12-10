@@ -1,10 +1,10 @@
 services:
   mock-llm:
-    image: ltt-mock-llm:dev
+    image: pts-mock-llm:dev
     build:
       context: ./services/mock-llm
     environment:
-      MOCK_LLM_TOKEN: ${LTT_MOCK_TOKEN:-ltt-local-mock}
+      MOCK_LLM_TOKEN: ${PTS_MOCK_TOKEN-${LTT_MOCK_TOKEN:-pts-local-mock}}
     ports:
       - "127.0.0.1:18765:8000"
     read_only: true

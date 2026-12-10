@@ -1,4 +1,4 @@
-package dev.ltt.mobile
+package dev.pts.mobile
 
 import android.app.Application
 import android.content.Context
@@ -18,7 +18,19 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 
-class TrackerApplication : Application() {
+// WorkManager stores worker class names in its database; keep queued pre-PTS jobs runnable.
+class CompatibleWorkerFactory : WorkerFactory() {
+    override fun createWorker(appContext: Context, workerClassName: String, workerParameters: WorkerParameters): ListenableWorker? =
+        when (workerClassName) {
+            "dev.ltt.mobile.EncodeWorker" -> EncodeWorker(appContext, workerParameters)
+            "dev.ltt.mobile.UploadWorker" -> UploadWorker(appContext, workerParameters)
+            else -> null
+        }
+}
+
+class TrackerApplication : Application(), Configuration.Provider {
+    override val workManagerConfiguration: Configuration
+        get() = Configuration.Builder().setWorkerFactory(CompatibleWorkerFactory()).build()
     val repository by lazy { Repository(this) }
     override fun onCreate() { super.onCreate(); repository.scope.launch { repository.initialize() } }
 }

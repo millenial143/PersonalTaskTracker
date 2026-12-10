@@ -13,7 +13,7 @@
 
 ## Состояние и проекты
 
-`GET /health` → `200 {"status":"ok","service":"ltt-sync"}`. Health не раскрывает записи или конфигурацию.
+`GET /health` → `200 {"status":"ok","service":"pts-sync"}`. Health не раскрывает записи или конфигурацию.
 
 `GET /v1/info` → `200 {"api_version":1,"server_id":"uuid","database_id":null,"personal_project_id":null}`. `server_id` создаётся один раз и переживает рестарт; два последних поля становятся UUID после инициализации базы. Клиенты закрепляют server ID и origin; изменение адреса не разрешает отправить старую очередь другому серверу.
 
@@ -111,7 +111,7 @@ ACK выдаётся только после проверки размера/х�
 
 `GET /v1/diary/files` → `{"files":[{"id":"uuid","recording_id":"uuid","kind":"transcript","name":"2026-12-10_<recordingUUID>.transcript.md","revision":1,"sha256":"hex","deleted":false,"updated_at":"..."}]}`. Второй kind — `processed`; один recording даёт два стабильных file ID. Tombstones тоже входят в список.
 
-`GET /v1/diary/files/{fileUUID}` → `{"file":<метаданные выше>,"text":"Markdown UTF-8"}`; tombstone возвращает `text:null`. Текст ограничен 4 MiB и включает YAML frontmatter `ltt_file_id`, `ltt_recording_id`, `ltt_kind`; `ltt_file_id` обязателен и должен совпадать с UUID файла при PUT. Скачивание требует валидный UUID; `..`, произвольные пути и симлинки не интерпретируются.
+`GET /v1/diary/files/{fileUUID}` → `{"file":<метаданные выше>,"text":"Markdown UTF-8"}`; tombstone возвращает `text:null`. Текст ограничен 4 MiB и включает YAML frontmatter `pts_file_id`, `pts_recording_id`, `pts_kind`; `pts_file_id` обязателен и должен совпадать с UUID файла при PUT. Скачивание требует валидный UUID; `..`, произвольные пути и симлинки не интерпретируются.
 
 `PUT /v1/diary/files/{fileUUID}` с `{"request_id":"uuid","base_revision":1,"name":"name.md","text":"...","deleted":false}` обновляет существующий файл. Для удаления: `deleted:true,text:null`, имя сохраняется. Ответ `{"file":...,"text":...}`. CAS-конфликт — 409 `FILE_CONFLICT` с дополнительным top-level `current:{file,text}` (рядом с `error`); клиент сохраняет локальную и серверную версии. Имена — только basename `.md`, до 180 UTF-8 байт, без `/`, `\\`, NUL, `.`/`..`, управляющих символов; совпадение имени другого активного файла — 409 `NAME_CONFLICT`.
 

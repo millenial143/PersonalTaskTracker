@@ -53,7 +53,7 @@ def check(base, token, *, live=False):
 
 def main():
     if sys.argv[1:] == ["--live"]:
-        token = os.environ.get("LTT_MOCK_TOKEN") or "ltt-local-mock"
+        token = os.environ.get("PTS_MOCK_TOKEN", os.environ.get("LTT_MOCK_TOKEN", "pts-local-mock"))
         check("http://127.0.0.1:18765", token, live=True)
         return
     if sys.argv[1:] != ["--self-host"]:

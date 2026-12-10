@@ -71,8 +71,8 @@ export function TaskCard({ view, views, canWrite, projectUnavailable = false, ha
   const inactiveChanged = inactive !== isInactive(base.task);
   if (forUserChanged || inactiveChanged) {
     patch.extensions = { ...base.task.extensions };
-    if (forUserChanged) patch.extensions['ltt.requires_user'] = forUser;
-    if (inactiveChanged) patch.extensions['ltt.inactive'] = inactive;
+    if (forUserChanged) { patch.extensions['pts.requires_user'] = forUser; if (Object.hasOwn(patch.extensions, 'ltt.requires_user')) patch.extensions['ltt.requires_user'] = forUser; }
+    if (inactiveChanged) { patch.extensions['pts.inactive'] = inactive; if (Object.hasOwn(patch.extensions, 'ltt.inactive')) patch.extensions['ltt.inactive'] = inactive; }
   }
   if (title.trim() !== base.task.title) patch.title = title.trim();
   if (description !== base.task.description) patch.description = description;

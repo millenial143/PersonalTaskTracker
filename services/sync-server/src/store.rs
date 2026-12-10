@@ -242,7 +242,7 @@ fn validate_change(c: &Change) -> Result<()> {
     }
     match c.kind.as_str() {
         "project" => {
-            let project: ltt_domain::Project = serde_json::from_value(c.value["project"].clone())?;
+            let project: pts_domain::Project = serde_json::from_value(c.value["project"].clone())?;
             project
                 .validate()
                 .map_err(|_| Error::bad("Invalid project"))?;
@@ -267,7 +267,7 @@ fn validate_change(c: &Change) -> Result<()> {
             {
                 return Err(Error::bad("Invalid outcome"));
             }
-            let task: ltt_domain::Task = serde_json::from_value(portable)?;
+            let task: pts_domain::Task = serde_json::from_value(portable)?;
             task.validate().map_err(|_| Error::bad("Invalid task"))?;
             if format!("{}/{}", task.project_id, task.id) != c.id {
                 return Err(Error::bad("Task ID mismatch"));
@@ -449,7 +449,7 @@ pub fn issue_key(conn: &Connection, name: &str, role: &str) -> Result<(String, S
     let mut random = [0u8; 32];
     File::open("/dev/urandom")?.read_exact(&mut random)?;
     let token = format!(
-        "ltt_{}",
+        "pts_{}",
         random
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -541,7 +541,7 @@ pub fn publish_diary(
     let id = Uuid::new_v4().to_string();
     let name = format!("{}_{}.{}.md", &created[..10], recording_id, kind);
     let text = format!(
-        "---\nltt_file_id: {id}\nltt_recording_id: {recording_id}\nltt_kind: {kind}\n---\n\n{text}"
+        "---\npts_file_id: {id}\npts_recording_id: {recording_id}\npts_kind: {kind}\n---\n\n{text}"
     );
     atomic_file(
         &root.join("diary").join(format!("{id}.md")),
@@ -613,7 +613,10 @@ pub fn file_identity(text: &str, id: &str) -> bool {
         if line == "---" {
             return found == 1;
         }
-        if let Some(value) = line.strip_prefix("ltt_file_id:") {
+        if let Some(value) = line
+            .strip_prefix("pts_file_id:")
+            .or_else(|| line.strip_prefix("ltt_file_id:"))
+        {
             if value.trim() != id {
                 return false;
             }
@@ -621,4 +624,40 @@ pub fn file_identity(text: &str, id: &str) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod compatibility_tests {
+    use super::*;
+
+    #[test]
+    fn diary_identity_accepts_legacy_header_without_changing_id() {
+        let id = Uuid::new_v4().to_string();
+        assert!(file_identity(
+            &format!("---\npts_file_id: {id}\n---\ntext"),
+            &id
+        ));
+        assert!(file_identity(
+            &format!("---\nltt_file_id: {id}\n---\ntext"),
+            &id
+        ));
+        assert!(!file_identity(
+            &format!("---\npts_file_id: {id}\nltt_file_id: {id}\n---\ntext"),
+            &id
+        ));
+        let dir = tempfile::tempdir().unwrap();
+        let state = State::open(dir.path().into(), None).unwrap();
+        let (device, key) = issue_key(&state.lock().unwrap(), "device", "desktop").unwrap();
+        assert!(key.starts_with("pts_"));
+        let legacy = format!("ltt_{}", key.trim_start_matches("pts_"));
+        state
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE devices SET key_hash=?1 WHERE id=?2",
+                params![hash(legacy.as_bytes()), device],
+            )
+            .unwrap();
+        assert!(authenticate(&state.lock().unwrap(), &legacy).is_ok());
+    }
 }

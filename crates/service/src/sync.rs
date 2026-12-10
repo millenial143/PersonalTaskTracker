@@ -1,8 +1,8 @@
 //! Desktop-owned sync coordinator; never runs inside the serial local RPC loop.
 mod diary;
 use super::{atomic_write, safe_open};
-use ltt_domain::{ApiError, ErrorCode, Result};
-use ltt_storage::sync::{self as storage, Snapshot};
+use pts_domain::{ApiError, ErrorCode, Result};
+use pts_storage::sync::{self as storage, Snapshot};
 use reqwest::{Method, Url, blocking::Client};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -201,7 +201,7 @@ impl Remote {
 }
 
 fn check_context(root: &Path, expected: &str) -> Result<()> {
-    if ltt_storage::database_info(root)?["context"].as_str() != Some(expected) {
+    if pts_storage::database_info(root)?["context"].as_str() != Some(expected) {
         return Err(conflict("Открыта другая база. Обновите настройки"));
     }
     Ok(())
@@ -280,7 +280,7 @@ pub fn request(root: &Path, expected: &str, method: &str, params: Value) -> Resu
                 vec![]
             };
             for row in &mut rows {
-                row["local_hash"] = json!(ltt_storage::hash(
+                row["local_hash"] = json!(pts_storage::hash(
                     serde_json::to_string(&row["local"]).unwrap().as_bytes()
                 ));
             }
@@ -352,7 +352,7 @@ mod tests {
     #[test]
     fn private_settings_keep_key_on_blank_update_and_reject_stale_database() {
         let dir = tempfile::tempdir().unwrap();
-        let store = ltt_storage::Store::new(dir.path()).unwrap();
+        let store = pts_storage::Store::new(dir.path()).unwrap();
         let info = store.request("database.get", json!({})).unwrap();
         let context = info["context"].as_str().unwrap();
         let params = json!({"origin":"https://example.org","token":"private-key","ca_pem":"","diary_folder":""});

@@ -2096,10 +2096,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
-name = "ltt-desktop"
-version = "0.7.0"
+name = "pts-desktop"
+version = "0.8.0"
 dependencies = [
- "ltt-service",
+ "pts-service",
  "serde_json",
  "tauri",
  "tauri-build",
@@ -2107,8 +2107,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "ltt-domain"
-version = "0.7.0"
+name = "pts-domain"
+version = "0.8.0"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -2120,14 +2120,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "ltt-service"
-version = "0.7.0"
+name = "pts-service"
+version = "0.8.0"
 dependencies = [
  "chrono",
  "clap",
  "libc",
- "ltt-domain",
- "ltt-storage",
+ "pts-domain",
+ "pts-storage",
  "reqwest 0.12.24",
  "rmcp",
  "rusqlite",
@@ -2141,14 +2141,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "ltt-storage"
-version = "0.7.0"
+name = "pts-storage"
+version = "0.8.0"
 dependencies = [
  "chrono",
  "chrono-tz",
  "iana-time-zone",
  "libc",
- "ltt-domain",
+ "pts-domain",
  "rusqlite",
  "serde",
  "serde_json",

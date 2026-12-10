@@ -6,19 +6,20 @@ plugins {
 }
 
 android {
-    namespace = "dev.ltt.mobile"
+    namespace = "dev.pts.mobile"
     compileSdk = 36
     buildToolsVersion = "35.0.0"
     ndkVersion = "28.2.13676358"
     defaultConfig {
+        // Stable installation identity preserves Room, recordings and Android Keystore on upgrade.
         applicationId = "dev.ltt.mobile"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.8.0"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        externalNativeBuild { cmake { arguments += "-DLAME_SOURCE_DIR=${providers.environmentVariable("LTT_LAME_SOURCE_DIR").getOrElse("")}" } }
+        externalNativeBuild { cmake { arguments += "-DLAME_SOURCE_DIR=${providers.environmentVariable("PTS_LAME_SOURCE_DIR").orElse(providers.environmentVariable("LTT_LAME_SOURCE_DIR")).getOrElse("")}" } }
     }
     signingConfigs.getByName("debug") { storeFile = rootProject.file("debug.keystore") }
     compileOptions {

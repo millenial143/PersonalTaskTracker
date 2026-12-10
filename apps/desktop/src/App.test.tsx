@@ -572,7 +572,7 @@ describe('Task page and user responsibility', () => {
     await user.click(checkbox);
     await user.click(screen.getByRole('button', { name: 'Сохранить изменения' }));
     await screen.findByRole('heading', { name: 'Личное', level: 1 });
-    expect(api.patchTask.mock.calls[0][1]).toEqual({ extensions: { custom: { keep: 7 }, 'ltt.requires_user': true } });
+    expect(api.patchTask.mock.calls[0][1]).toEqual({ extensions: { custom: { keep: 7 }, 'pts.requires_user': true } });
     expect(taskViews[0].task.status).toBe('todo');
     const taskLink = await screen.findByRole('button', { name: 'Отнести документы Для пользователя' });
     expect(within(taskLink).getByText('Для пользователя')).toBeVisible();
@@ -580,12 +580,12 @@ describe('Task page and user responsibility', () => {
     expect(screen.getByRole('checkbox', { name: 'Задача для пользователя' })).toBeChecked();
     await user.click(screen.getByRole('checkbox', { name: 'Задача для пользователя' }));
     await user.click(screen.getByRole('button', { name: 'Сохранить изменения' }));
-    await waitFor(() => expect(api.patchTask.mock.calls[1][1]).toEqual({ extensions: { custom: { keep: 7 }, 'ltt.requires_user': false } }));
+    await waitFor(() => expect(api.patchTask.mock.calls[1][1]).toEqual({ extensions: { custom: { keep: 7 }, 'pts.requires_user': false } }));
   });
 
   it('shows user markers on completed, child and parent task links and disables the checkbox read-only', async () => {
     const parent = task('Родитель с пометкой'), child = task('Ребёнок с пометкой');
-    parent.task.extensions = { 'ltt.requires_user': true }; child.task.extensions = { 'ltt.requires_user': true };
+    parent.task.extensions = { 'pts.requires_user': true }; child.task.extensions = { 'pts.requires_user': true };
     parent.task.status = 'done'; child.task.parent_task_id = parent.task.id; taskViews = [parent, child];
     const user = userEvent.setup(); mount(); await ready();
     await user.click(screen.getByRole('button', { name: 'Завершённые (1)' }));
@@ -601,7 +601,7 @@ describe('Task page and user responsibility', () => {
 
   it('rebases only the edited marker onto newer extensions after a conflict', async () => {
     const initial = task('Конфликт пометки'); initial.task.extensions = { old: 1 }; taskViews = [initial];
-    const external = { ...initial, etag: 'fresh-marker-etag', task: { ...initial.task, extensions: { old: 2, other: 'new', 'ltt.requires_user': false } } };
+    const external = { ...initial, etag: 'fresh-marker-etag', task: { ...initial.task, extensions: { old: 2, other: 'new', 'pts.requires_user': false } } };
     api.patchTask.mockImplementationOnce(async () => { taskViews = [external]; throw { ...apiError('CONFLICT', 'Внешняя правка'), current: external }; });
     const user = userEvent.setup(); mount(); await ready();
     await user.click(await screen.findByRole('button', { name: 'Конфликт пометки' }));
@@ -612,14 +612,14 @@ describe('Task page and user responsibility', () => {
     await user.click(screen.getByRole('button', { name: 'Сохранить изменения' }));
     await waitFor(() => expect(api.patchTask).toHaveBeenCalledTimes(2));
     expect(api.patchTask.mock.calls[1][0].etag).toBe('fresh-marker-etag');
-    expect(api.patchTask.mock.calls[1][1]).toEqual({ extensions: { old: 2, other: 'new', 'ltt.requires_user': true } });
+    expect(api.patchTask.mock.calls[1][1]).toEqual({ extensions: { old: 2, other: 'new', 'pts.requires_user': true } });
   });
 
   it('updates an untouched checkbox after an external agent change', async () => {
     const initial = task('Пометка от агента'); taskViews = [initial];
     const user = userEvent.setup(); mount(); await ready();
     await user.click(await screen.findByRole('button', { name: 'Пометка от агента' }));
-    taskViews = [{ ...initial, etag: 'agent-change', task: { ...initial.task, extensions: { 'ltt.requires_user': true } } }];
+    taskViews = [{ ...initial, etag: 'agent-change', task: { ...initial.task, extensions: { 'pts.requires_user': true } } }];
     await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Задача для пользователя' })).toBeChecked(), { timeout: 3500 });
     expect(screen.getByRole('button', { name: 'Сохранить изменения' })).toBeDisabled();
   });

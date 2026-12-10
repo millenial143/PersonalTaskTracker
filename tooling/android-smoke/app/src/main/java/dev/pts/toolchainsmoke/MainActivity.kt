@@ -1,4 +1,4 @@
-package dev.ltt.toolchainsmoke
+package dev.pts.toolchainsmoke
 
 import android.os.Bundle
 import android.content.Context
@@ -19,7 +19,7 @@ import androidx.work.WorkerParameters
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { MaterialTheme { Text("LTT Android toolchain: native result ${NativeProbe.value()}") } }
+        setContent { MaterialTheme { Text("PTS Android toolchain: native result ${NativeProbe.value()}") } }
     }
 }
 

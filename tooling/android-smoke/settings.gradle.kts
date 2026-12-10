@@ -5,5 +5,5 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories { google(); mavenCentral() }
 }
-rootProject.name = "ltt-android-toolchain-smoke"
+rootProject.name = "pts-android-toolchain-smoke"
 include(":app")

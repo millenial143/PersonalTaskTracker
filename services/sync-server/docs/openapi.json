@@ -1,9 +1,9 @@
 {
   "openapi": "3.0.3",
   "info": {
-    "title": "Local Task Tracker Sync API",
+    "title": "Personal Tracking System Sync API",
     "version": "1.0.0",
-    "description": "Standalone synchronization service. Device keys are issued/revoked only by the local container CLI; there is no public admin API. All external traffic uses HTTPS. Every data operation requires a revocable Bearer device key. /health, /docs and /openapi.json are public technical information. The server stores data and its durable queue; remote Whisper and LLM are optional, separate services. Revisions/CAS and stable recording IDs avoid overwriting concurrent edits or duplicating tasks. Integer revisions are positive signed 64-bit values (base_revision may be zero). Dates are RFC3339 timestamps; created recordings retain the exact supplied timestamp representation for repeat matching. Limits are byte limits for UTF-8."
+    "description": "Standalone synchronization service. Device keys are issued/revoked only by the local container CLI; there is no public admin API. All external traffic uses HTTPS. Every data operation requires a revocable Bearer device key. /health, /docs and /openapi.json are public technical information. The server stores data and its durable queue; remote Whisper and LLM are optional, separate services. Revisions/CAS and stable recording IDs avoid overwriting concurrent edits or duplicating tasks. Integer revisions are positive signed 64-bit values (base_revision may be zero). Dates are RFC3339 timestamps; created recordings retain the exact supplied timestamp representation for repeat matching. Limits are byte limits for UTF-8.\n\nPTS naming: existing ltt_ device keys remain valid; existing Markdown may use ltt_file_id instead of pts_file_id. IDs and /v1 routes are unchanged."
   },
   "servers": [
     {
@@ -869,7 +869,7 @@
           "Diary"
         ],
         "summary": "Edit, rename or tombstone a diary document",
-        "description": "Only existing files can be changed. 64 MiB JSON envelope, text at most 4 MiB UTF-8. Text starts with YAML frontmatter containing exactly one ltt_file_id matching the path UUID. base_revision must match. Rename preserves ID; deletion uses deleted=true,text=null and keeps history/audio/original recording transcript. FILE_CONFLICT returns the current document at top-level current; NAME_CONFLICT indicates another active file with this name. Repeating an identical request_id/body returns its committed response.\n\nRole: desktop only.",
+        "description": "Only existing files can be changed. 64 MiB JSON envelope, text at most 4 MiB UTF-8. Text starts with YAML frontmatter containing exactly one pts_file_id matching the path UUID. base_revision must match. Rename preserves ID; deletion uses deleted=true,text=null and keeps history/audio/original recording transcript. FILE_CONFLICT returns the current document at top-level current; NAME_CONFLICT indicates another active file with this name. Repeating an identical request_id/body returns its committed response.\n\nRole: desktop only.",
         "responses": {
           "200": {
             "description": "Success.",
@@ -987,7 +987,7 @@
                 "request_id": "00000000-0000-4000-8000-000000000005",
                 "base_revision": 1,
                 "name": "note.md",
-                "text": "---\nltt_file_id: 00000000-0000-4000-8000-000000000006\n---\n\nEdited note.",
+                "text": "---\npts_file_id: 00000000-0000-4000-8000-000000000006\n---\n\nEdited note.",
                 "deleted": false
               }
             }
@@ -1047,7 +1047,7 @@
           "service": {
             "type": "string",
             "enum": [
-              "ltt-sync"
+              "pts-sync"
             ]
           }
         },
@@ -2005,7 +2005,7 @@
           "text": {
             "type": "string",
             "nullable": true,
-            "description": "At most 4 MiB UTF-8; includes YAML ltt_file_id matching file.id. Null for tombstone."
+            "description": "At most 4 MiB UTF-8; includes YAML pts_file_id matching file.id. Null for tombstone."
           }
         },
         "required": [
@@ -2047,7 +2047,7 @@
           "text": {
             "type": "string",
             "nullable": true,
-            "description": "At most 4 MiB UTF-8; includes YAML ltt_file_id matching file.id. Null for tombstone."
+            "description": "At most 4 MiB UTF-8; includes YAML pts_file_id matching file.id. Null for tombstone."
           },
           "deleted": {
             "type": "boolean",

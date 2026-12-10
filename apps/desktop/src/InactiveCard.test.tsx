@@ -36,7 +36,7 @@ describe('inactive task card', () => {
     await user.click(inactive()); await user.click(screen.getByRole('checkbox', { name: 'Задача для пользователя' }));
     await user.click(save());
     await waitFor(() => expect(ui.onNavigate).toHaveBeenCalledWith(null));
-    expect(api.patchTask.mock.calls[0][1]).toEqual({ extensions: { custom: { keep: true }, 'ltt.requires_user': true, 'ltt.inactive': true } });
+    expect(api.patchTask.mock.calls[0][1]).toEqual({ extensions: { custom: { keep: true }, 'pts.requires_user': true, 'pts.inactive': true } });
     expect(stored.task.status).toBe('doing'); expect(stored.task.planned_on).toBe('2026-12-10');
   });
 
@@ -54,7 +54,7 @@ describe('inactive task card', () => {
   });
 
   it('rebases only locally changed flags and preserves concurrent extensions', async () => {
-    const newer: TaskView = { ...stored, etag: 'concurrent', task: { ...stored.task, extensions: { custom: 'new', 'ltt.requires_user': true, other: 42 }, revision: 2 } };
+    const newer: TaskView = { ...stored, etag: 'concurrent', task: { ...stored.task, extensions: { custom: 'new', 'pts.requires_user': true, other: 42 }, revision: 2 } };
     api.patchTask.mockRejectedValueOnce({ code: 'CONFLICT', message: 'Конфликт', field_errors: {}, current: newer, request_id: null, retryable: false } satisfies ApiError);
     const user = userEvent.setup(), ui = mount();
     await user.click(inactive()); await user.click(save());
@@ -62,12 +62,12 @@ describe('inactive task card', () => {
     expect(inactive()).toBeChecked(); expect(screen.getByRole('checkbox', { name: 'Задача для пользователя' })).toBeChecked();
     await user.click(save()); await waitFor(() => expect(ui.onNavigate).toHaveBeenCalledWith(null));
     expect(api.patchTask.mock.calls[1][0].etag).toBe('concurrent');
-    expect(api.patchTask.mock.calls[1][1]).toEqual({ extensions: { custom: 'new', 'ltt.requires_user': true, other: 42, 'ltt.inactive': true } });
+    expect(api.patchTask.mock.calls[1][1]).toEqual({ extensions: { custom: 'new', 'pts.requires_user': true, other: 42, 'pts.inactive': true } });
     expect(api.patchTask.mock.calls[1][2]).not.toBe(api.patchTask.mock.calls[0][2]);
   });
 
   it('loads the current inactive flag when discarding a conflicting draft', async () => {
-    stored.task.extensions['ltt.inactive'] = true;
+    stored.task.extensions['pts.inactive'] = true;
     const newer: TaskView = { ...stored, etag: 'concurrent', task: { ...stored.task, extensions: { ...stored.task.extensions }, revision: 2 } };
     api.patchTask.mockRejectedValueOnce({ code: 'CONFLICT', message: 'Конфликт', field_errors: {}, current: newer, request_id: null, retryable: false } satisfies ApiError);
     const user = userEvent.setup(); mount();
@@ -80,13 +80,13 @@ describe('inactive task card', () => {
     const ui = mount([stored], false);
     expect(inactive()).not.toBeChecked(); expect(inactive()).toBeDisabled();
     await waitFor(() => expect(ui.client.getQueryData<TaskView>(['task', stored.task.project_id, stored.task.id])?.etag).toBe('initial'));
-    stored = { ...stored, etag: 'external', task: { ...stored.task, extensions: { ...stored.task.extensions, 'ltt.inactive': true } } };
+    stored = { ...stored, etag: 'external', task: { ...stored.task, extensions: { ...stored.task.extensions, 'pts.inactive': true } } };
     await act(async () => { await ui.client.invalidateQueries({ queryKey: ['task'] }); });
     await waitFor(() => expect(inactive()).toBeChecked());
   });
 
   it('shows inactive children without overriding completed status or inheriting the parent flag', async () => {
-    stored.task.extensions['ltt.inactive'] = true;
+    stored.task.extensions['pts.inactive'] = true;
     const child: TaskView = { ...stored, task: { ...stored.task, id: 'child', title: 'Подзадача', parent_task_id: stored.task.id } };
     const done: TaskView = { ...child, task: { ...child.task, id: 'done', title: 'Готовая подзадача', status: 'done' } };
     mount([stored, child, done]);
@@ -97,6 +97,6 @@ describe('inactive task card', () => {
     await waitFor(() => expect(api.createTask).toHaveBeenCalledWith(stored.task.project_id, 'Новая', expect.any(String), { parent_task_id: stored.task.id }));
     expect(taskCategory(done.task)).toBe('completed');
     expect(taskCategory(child.task)).toBe('inactive');
-    expect(isInactive({ ...child.task, extensions: { 'ltt.inactive': 'true' } })).toBe(false);
+    expect(isInactive({ ...child.task, extensions: { 'pts.inactive': 'true' } })).toBe(false);
   });
 });

@@ -124,10 +124,45 @@ def publish_configuration(directory: Path, files: dict[str, bytes], overwrite: s
             shutil.rmtree(staging, ignore_errors=True)
 
 
+def existing_project(directory: Path) -> str | None:
+    """Keep the deployed volume namespace when regenerating old configurations."""
+    names = set()
+    compose = directory / "compose.yaml"
+    if compose.is_file() and not compose.is_symlink():
+        try:
+            value = json.loads(compose.read_text()).get("name")
+        except (json.JSONDecodeError, AttributeError):
+            value = None  # Handwritten YAML may still identify its project in .env.
+        if isinstance(value, str) and value:
+            names.add(value)
+    dotenv = directory / ".env"
+    if dotenv.is_file() and not dotenv.is_symlink():
+        for line in dotenv.read_text().splitlines():
+            if line.startswith("COMPOSE_PROJECT_NAME="):
+                value = line.split("=", 1)[1].strip().strip("\"'")
+                if value:
+                    names.add(value)
+    if len(names) > 1:
+        raise ValueError("Имя проекта в compose.yaml и .env различается; явно укажите --project")
+    if compose.is_file() and not compose.is_symlink() and not names:
+        raise ValueError("Не удалось определить имя существующего Compose-проекта; явно укажите --project, чтобы сохранить тома")
+    return next(iter(names), None)
+
+
+def processing_key(name: str) -> str:
+    # A present empty PTS variable deliberately overrides a legacy value.
+    return os.environ.get(name, os.environ.get(name.replace("PTS_", "LTT_", 1), ""))
+
+
 def generate(args: argparse.Namespace) -> None:
     directory = args.output.resolve()
     if not directory.is_dir() or not (directory / "Dockerfile").is_file() or not (directory / "Cargo.toml").is_file():
         raise ValueError("Запустите генератор в скопированной папке sync-server; --output должен указывать на эту самостоятельную папку")
+    if args.project is None:
+        deployed = existing_project(directory)
+        args.project = deployed or "pts-sync"
+        if deployed:
+            print(f"Сохранено имя существующего Compose-проекта: {deployed} (его тома данных)")
     names = ["compose.yaml", ".env", "runtime.env", "Caddyfile"]
     if args.processing_ca:
         names.append("processing-ca.pem")
@@ -186,7 +221,7 @@ def generate(args: argparse.Namespace) -> None:
         args.asr_url = origin(args.asr_url, args.allow_processing_http)
         args.llm_url = origin(args.llm_url, args.allow_processing_http)
         if args.non_interactive:
-            asr_key, llm_key = os.environ.get("LTT_ASR_KEY", ""), os.environ.get("LTT_LLM_KEY", "")
+            asr_key, llm_key = processing_key("PTS_ASR_KEY"), processing_key("PTS_LLM_KEY")
         else:
             asr_key = getpass.getpass("Ключ Whisper (ввод скрыт): ")
             llm_key = getpass.getpass("Ключ LLM (ввод скрыт): ")
@@ -207,12 +242,12 @@ def generate(args: argparse.Namespace) -> None:
         except (UnicodeDecodeError, ssl.SSLError) as error:
             raise ValueError("Некорректный PEM-сертификат CA обработки") from error
     # format:raw preserves $, # and quotes in tokens. Nothing is interpolated.
-    values = {"LTT_ASR_URL": args.asr_url, "LTT_ASR_KEY": asr_key,
-              "LTT_LLM_URL": args.llm_url, "LTT_LLM_KEY": llm_key,
-              "LTT_PROCESSING_ALLOW_HTTP": str(args.allow_processing_http).lower(),
-              "LTT_PROCESSING_CA_FILE": "/config/processing-ca.pem" if ca else ""}
+    values = {"PTS_ASR_URL": args.asr_url, "PTS_ASR_KEY": asr_key,
+              "PTS_LLM_URL": args.llm_url, "PTS_LLM_KEY": llm_key,
+              "PTS_PROCESSING_ALLOW_HTTP": str(args.allow_processing_http).lower(),
+              "PTS_PROCESSING_CA_FILE": "/config/processing-ca.pem" if ca else ""}
     env = "".join(f"{key}={value}\n" for key, value in values.items()).encode()
-    sync = {"image": "ltt-sync-server:local", "build": {"context": ".", "dockerfile": "Dockerfile"},
+    sync = {"image": "pts-sync-server:local", "build": {"context": ".", "dockerfile": "Dockerfile"},
             "env_file": [{"path": "runtime.env", "format": "raw"}],
             "volumes": ["sync-data:/data"], "read_only": True, "tmpfs": ["/tmp:size=32m"],
             "cap_drop": ["ALL"], "security_opt": ["no-new-privileges:true"], "restart": "unless-stopped"}
@@ -256,12 +291,12 @@ def generate(args: argparse.Namespace) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ROOT, help="Скопированная самостоятельная папка sync-server (по умолчанию папка скрипта)")
-    parser.add_argument("--non-interactive", action="store_true", help="Использовать аргументы; ключи обработки читать из LTT_ASR_KEY/LTT_LLM_KEY")
+    parser.add_argument("--non-interactive", action="store_true", help="Использовать аргументы; ключи обработки читать из PTS_ASR_KEY/PTS_LLM_KEY")
     parser.add_argument("--address", default="localhost", help="Домен или IP сервера без протокола/порта")
     parser.add_argument("--bind", default="127.0.0.1", help="IP интерфейса: 0.0.0.0 для внешнего доступа")
     parser.add_argument("--https-port", type=int, default=18000)
     parser.add_argument("--http-port", type=int, default=18080, help="HTTP-порт для public/ACME")
-    parser.add_argument("--project", default="ltt-sync", help="Стабильное имя Compose-проекта/томов")
+    parser.add_argument("--project", default=None, help="Стабильное имя Compose-проекта/томов")
     parser.add_argument("--tls", choices=("internal", "public"), default="internal")
     parser.add_argument("--asr-url", default="", help="Базовый HTTPS URL Whisper, без /v1/transcribe")
     parser.add_argument("--llm-url", default="", help="Базовый HTTPS URL LLM, без /v1/process")

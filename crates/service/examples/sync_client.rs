@@ -49,7 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         params["token"] = json!(token.trim());
     }
-    let store = ltt_storage::Store::new(&args.data_dir)?;
+    let store = pts_storage::Store::new(&args.data_dir)?;
     if let Some(method) = args.method.strip_prefix("storage.") {
         let result = store.request(method, params)?;
         println!("{}", serde_json::to_string_pretty(&result)?);
@@ -57,7 +57,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let info = store.request("database.get", json!({}))?;
     let expected = info["context"].as_str().ok_or("Missing database context")?;
-    let result = ltt_service::sync::request(&args.data_dir, expected, &args.method, params)?;
+    let result = pts_service::sync::request(&args.data_dir, expected, &args.method, params)?;
     println!("{}", serde_json::to_string_pretty(&result)?);
     Ok(())
 }

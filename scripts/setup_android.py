@@ -42,7 +42,7 @@ def run(argv: list[str | Path], *, env: dict[str, str] | None = None, input_text
 
 
 def fetch_bytes(url: str) -> bytes:
-    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "ltt-toolchain-setup"}), timeout=90) as response:
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "pts-toolchain-setup"}), timeout=90) as response:
         return response.read()
 
 
@@ -66,7 +66,7 @@ def download(url: str, filename: str, checksum: str, algorithm: str = "sha256") 
     for attempt in range(3):
         try:
             print(f"Download: {url}", flush=True)
-            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "ltt-toolchain-setup"}), timeout=90) as response, temporary.open("wb") as output:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "pts-toolchain-setup"}), timeout=90) as response, temporary.open("wb") as output:
                 shutil.copyfileobj(response, output, 1024 * 1024)
             if digest(temporary, algorithm) != checksum:
                 raise RuntimeError(f"Checksum mismatch: {filename}")
@@ -219,7 +219,7 @@ def smoke(offline: bool) -> None:
     licenses.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(LAME / "COPYING", licenses / "COPYING")
     env = environment()
-    env["LTT_LAME_SOURCE_DIR"] = str(LAME)
+    env["PTS_LAME_SOURCE_DIR"] = str(LAME)
     keystore = stage / "debug.keystore"
     if not keystore.exists():
         # Standard Android test-only signing identity; never reuse production keys
@@ -257,7 +257,7 @@ def emulator_smoke(offline: bool) -> None:
     runtime_home = TOOLS / "android-runtime-home"
     runtime_home.mkdir(parents=True, exist_ok=True)
     env.update({"HOME": str(runtime_home), "ANDROID_ADB_SERVER_PORT": "15037", "ADB_SERVER_SOCKET": "tcp:localhost:15037"})
-    avd_name = "ltt_toolchain_api36"
+    avd_name = "pts_toolchain_api36"
     avd = TOOLS / "android-avd" / f"{avd_name}.avd"
     avd.parent.mkdir(parents=True, exist_ok=True)
     if not avd.exists():
@@ -291,12 +291,12 @@ def emulator_smoke(offline: bool) -> None:
                         stage / "app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"):
                 subprocess.run([*serial, "install", "-r", str(apk)], env=env, check=True, timeout=120)
             result = subprocess.run([*serial, "shell", "am", "instrument", "-w",
-                                     "dev.ltt.toolchainsmoke.test/androidx.test.runner.AndroidJUnitRunner"],
+                                     "dev.pts.toolchainsmoke.test/androidx.test.runner.AndroidJUnitRunner"],
                                     env=env, capture_output=True, text=True, timeout=120)
             print(result.stdout, flush=True)
             if result.returncode != 0 or "OK (1 test)" not in result.stdout:
                 raise RuntimeError(f"Android instrumentation smoke failed: {result.stderr}")
-            subprocess.run([*serial, "shell", "am", "start", "-W", "-n", "dev.ltt.toolchainsmoke/.MainActivity"],
+            subprocess.run([*serial, "shell", "am", "start", "-W", "-n", "dev.pts.toolchainsmoke/.MainActivity"],
                            env=env, check=True, timeout=30)
             print("Headless Android smoke passed: JNI/LAME PCM-to-MP3/Android decoder, Room, WorkManager; activity launch requested. No visual acceptance.")
     finally:

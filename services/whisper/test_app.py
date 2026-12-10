@@ -7,13 +7,13 @@ import wave
 from fastapi.testclient import TestClient
 import pytest
 
-SPEC = importlib.util.spec_from_file_location("ltt_whisper", Path(__file__).with_name("app.py"))
+SPEC = importlib.util.spec_from_file_location("pts_whisper", Path(__file__).with_name("app.py"))
 app = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(app)
 
 
 def test_auth_type_empty_and_upload_limit(monkeypatch):
-    monkeypatch.setenv("LTT_ASR_KEY", "isolated-test-key")
+    monkeypatch.setenv("PTS_ASR_KEY", "isolated-test-key")
     monkeypatch.setattr(app, "MAX_BYTES", 4)
     client = TestClient(app.app)  # No lifespan/model load is required for rejected inputs.
     route = "/v1/transcribe"

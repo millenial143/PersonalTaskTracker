@@ -1,4 +1,4 @@
-package dev.ltt.mobile
+package dev.pts.mobile
 
 import android.Manifest
 import android.app.*
@@ -55,7 +55,7 @@ class RecordingService : Service() {
         var bytes = 0L
         var wakeLock: PowerManager.WakeLock? = null
         try {
-            wakeLock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ltt:voice-recording").apply { acquire(2 * 60 * 60 * 1000L + 60000) }
+            wakeLock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "pts:voice-recording").apply { acquire(2 * 60 * 60 * 1000L + 60000) }
             val row = repo.dao.recording(id) ?: throw IllegalStateException("Черновик не найден")
             require(row.status == "paused") { "Черновик уже завершён" }
             val file = repo.pcm(id)
@@ -107,8 +107,8 @@ class RecordingService : Service() {
 
     override fun onDestroy() { capturing.set(false); executor.shutdown(); super.onDestroy() }
     companion object {
-        const val START = "dev.ltt.mobile.START"
-        const val PAUSE = "dev.ltt.mobile.PAUSE"
+        const val START = "dev.pts.mobile.START"
+        const val PAUSE = "dev.pts.mobile.PAUSE"
         private const val CHANNEL = "voice-recording"
         @Volatile var activeId: String? = null
             private set

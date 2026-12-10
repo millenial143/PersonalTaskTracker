@@ -1,5 +1,5 @@
 [package]
-name = "ltt-sync-server"
+name = "pts-sync-server"
 version = "0.1.0"
 edition = "2024"
 publish = false
@@ -7,7 +7,7 @@ publish = false
 [workspace]
 
 [dependencies]
-ltt-domain = { path = "vendor/domain" }
+pts-domain = { path = "vendor/domain" }
 axum = "=0.8.6"
 tokio = { version = "=1.48.0", features = ["macros", "rt-multi-thread", "net", "time", "fs", "io-util", "signal"] }
 reqwest = { version = "=0.12.24", default-features = false, features = ["json", "rustls-tls", "stream"] }

@@ -1,4 +1,4 @@
-use ltt_domain::*;
+use pts_domain::*;
 use schemars::schema_for;
 fn main() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

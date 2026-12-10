@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <unistd.h>
 
-JNIEXPORT jlong JNICALL Java_dev_ltt_mobile_NativeAudio_encodeFile(JNIEnv *env, jobject instance, jstring input_path, jstring output_path) {
+JNIEXPORT jlong JNICALL Java_dev_pts_mobile_NativeAudio_encodeFile(JNIEnv *env, jobject instance, jstring input_path, jstring output_path) {
     (void)instance;
     const char *input_name = (*env)->GetStringUTFChars(env, input_path, NULL);
     if (!input_name) return -1;

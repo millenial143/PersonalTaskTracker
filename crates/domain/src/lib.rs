@@ -7,6 +7,14 @@ use std::collections::{BTreeMap, HashSet};
 use unicode_casefold::UnicodeCaseFold;
 use uuid::Uuid;
 
+/// Read a PTS task flag with legacy LTT fallback. An explicit PTS value wins.
+pub fn task_extension_flag(extensions: &Map<String, Value>, name: &str) -> Option<bool> {
+    extensions
+        .get(&format!("pts.{name}"))
+        .or_else(|| extensions.get(&format!("ltt.{name}")))
+        .and_then(Value::as_bool)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ErrorCode {
@@ -753,15 +761,17 @@ impl Task {
                 }
             }
         }
-        if self
-            .extensions
-            .get("ltt.requires_user")
-            .is_some_and(|value| !value.is_boolean())
-        {
-            return Err(ApiError::field(
-                "extensions.ltt.requires_user",
-                "Пометка «Задача для пользователя» должна быть boolean",
-            ));
+        for key in ["pts.requires_user", "ltt.requires_user"] {
+            if self
+                .extensions
+                .get(key)
+                .is_some_and(|value| !value.is_boolean())
+            {
+                return Err(ApiError::field(
+                    &format!("extensions.{key}"),
+                    "Пометка «Задача для пользователя» должна быть boolean",
+                ));
+            }
         }
         if serde_json::to_vec(&self.extensions).unwrap().len() > 16384 {
             return Err(ApiError::field("extensions", "Расширения превышают 16 KiB"));
@@ -916,6 +926,23 @@ pub fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_extension_flags_preserve_existing_tasks() {
+        let mut flags = serde_json::json!({"ltt.inactive": true, "ltt.requires_user": true})
+            .as_object()
+            .unwrap()
+            .clone();
+        assert_eq!(task_extension_flag(&flags, "inactive"), Some(true));
+        assert_eq!(task_extension_flag(&flags, "requires_user"), Some(true));
+        flags.insert("pts.inactive".into(), serde_json::json!(false));
+        assert_eq!(task_extension_flag(&flags, "inactive"), Some(false));
+        for key in ["ltt.requires_user", "pts.requires_user"] {
+            let mut create = serde_json::json!({"project_id":Uuid::new_v4(),"request_id":Uuid::new_v4(),"title":"Legacy","extensions":{}});
+            create["extensions"][key] = serde_json::json!("true");
+            assert!(Task::from_create(decode(create).unwrap(), Uuid::new_v4()).is_err());
+        }
+    }
+
     #[test]
     fn duplicate_keys_at_any_depth_and_unknown_fields_rejected() {
         assert!(strict_json(br#"{"extensions":{"a":1,"a":2}}"#).is_err());

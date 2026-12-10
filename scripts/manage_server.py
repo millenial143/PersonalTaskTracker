@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Explicit lifecycle for the isolated ltt-sync Compose project; never touches desktop data."""
+"""Explicit lifecycle for the isolated pts-sync Compose project; never touches desktop data."""
 import argparse
 import json
 import os
@@ -15,9 +15,20 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL = ROOT / ".cache/sync-server"
-OPERATOR = Path(os.environ.get("LTT_SERVER_OPERATOR_DIR", str(Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share"))) / "ltt-sync/operator"))).expanduser()
+def env_value(name, default=None):
+    return os.environ.get(name, os.environ.get(name.replace("PTS_", "LTT_", 1), default))
+
+
+def default_operator():
+    base = Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share")))
+    current, legacy = base / "pts-sync/operator", base / "ltt-sync/operator"
+    return current if (current / "compose.env").exists() or not (legacy / "compose.env").exists() else legacy
+
+
+OPERATOR = Path(env_value("PTS_SERVER_OPERATOR_DIR", str(default_operator()))).expanduser()
 ENV = OPERATOR / "compose.env"
-PROJECT = "ltt-sync"
+# Retain the old project namespace when reusing its operator settings/volumes.
+PROJECT = "ltt-sync" if OPERATOR.parent.name == "ltt-sync" else "pts-sync"
 
 
 def run(command, *, capture=False, input_data=None):
@@ -54,16 +65,16 @@ def init():
     OPERATOR.chmod(0o700)
     secure(OPERATOR, 0o700)
     if not ENV.exists():
-        private_file(ENV, ("LTT_ASR_URL=\nLTT_ASR_KEY=\nLTT_LLM_URL=\nLTT_LLM_KEY=\n"
-                           "LTT_PROCESSING_ALLOW_HTTP=false\nLTT_PROCESSING_CA_FILE=\n"
-                           "LTT_TLS_ADDRESS=localhost\nLTT_TLS_BIND=127.0.0.1\nLTT_TLS_PORT=18443\nLTT_HTTP_PORT=18080\nLTT_DEV_HTTP_PORT=18766\n").encode())
+        private_file(ENV, ("PTS_ASR_URL=\nPTS_ASR_KEY=\nPTS_LLM_URL=\nPTS_LLM_KEY=\n"
+                           "PTS_PROCESSING_ALLOW_HTTP=false\nPTS_PROCESSING_CA_FILE=\n"
+                           "PTS_TLS_ADDRESS=localhost\nPTS_TLS_BIND=127.0.0.1\nPTS_TLS_PORT=18443\nPTS_HTTP_PORT=18080\nPTS_DEV_HTTP_PORT=18766\n").encode())
     secure(ENV, 0o600)
     print(f"Private operator settings: {ENV}")
 
 
 def configure_ports(https, http, debug_http):
     compose("ps")  # Validate private operator settings without starting containers.
-    values = {"LTT_TLS_PORT": https, "LTT_HTTP_PORT": http, "LTT_DEV_HTTP_PORT": debug_http}
+    values = {"PTS_TLS_PORT": https, "PTS_HTTP_PORT": http, "PTS_DEV_HTTP_PORT": debug_http}
     if any(value is not None and not 1 <= value <= 65535 for value in values.values()):
         raise RuntimeError("Ports must be between 1 and 65535")
     lines = ENV.read_text().splitlines()
@@ -99,9 +110,9 @@ def export_ca():
 def fixture():
     destination = LOCAL / "fixtures"
     destination.mkdir(parents=True, exist_ok=True)
-    run(["docker", "build", "--target", "fixture", "--tag", "ltt-whisper-fixture:dev", "--file", "services/whisper/Dockerfile", "."])
+    run(["docker", "build", "--target", "fixture", "--tag", "pts-whisper-fixture:dev", "--file", "services/whisper/Dockerfile", "."])
     # No host-directory mount: write the synthetic waveform through stdout.
-    result = run(["docker", "run", "--rm", "--network", "none", "ltt-whisper-fixture:dev", "-v", "ru", "-s", "130", "--stdout", "Подготовить заметки для встречи. Проверить список задач на завтра."], capture=True)
+    result = run(["docker", "run", "--rm", "--network", "none", "pts-whisper-fixture:dev", "-v", "ru", "-s", "130", "--stdout", "Подготовить заметки для встречи. Проверить список задач на завтра."], capture=True)
     wav = destination / "speech.wav"
     wav.write_bytes(result.stdout)
     for suffix, options in [("mp3", ["-c:a", "libmp3lame", "-b:a", "64k"]), ("pcm", ["-f", "s16le"])]:
@@ -113,7 +124,7 @@ def asr_check():
     audio = LOCAL / "fixtures/speech.mp3"
     if not audio.exists():
         raise RuntimeError("Run server.sh fixture first")
-    command = "import os,sys,json,urllib.request; data=sys.stdin.buffer.read(); req=urllib.request.Request('http://127.0.0.1:8000/v1/transcribe',data=data,headers={'Content-Type':'audio/mpeg','Authorization':'Bearer '+os.environ['LTT_ASR_KEY']}); result=json.load(urllib.request.urlopen(req,timeout=300)); assert result['model']=='medium' and result['text'].strip(); print(json.dumps(result,ensure_ascii=False))"
+    command = "import os,sys,json,urllib.request; data=sys.stdin.buffer.read(); req=urllib.request.Request('http://127.0.0.1:8000/v1/transcribe',data=data,headers={'Content-Type':'audio/mpeg','Authorization':'Bearer '+os.environ['PTS_ASR_KEY']}); result=json.load(urllib.request.urlopen(req,timeout=300)); assert result['model']=='medium' and result['text'].strip(); print(json.dumps(result,ensure_ascii=False))"
     result=run(compose("exec", "-T", "whisper", "python", "-c", command),capture=True,input_data=audio.read_bytes())
     value=json.loads(result.stdout)
     (LOCAL / "fixtures/asr-result.json").write_text(json.dumps(value,ensure_ascii=False,indent=2)+"\n")
@@ -126,11 +137,11 @@ def backup(path):
     # The backup includes secret material and must reside on a private filesystem.
     private_file(path, b"")
     run(compose("stop"))
-    with tempfile.TemporaryDirectory(prefix="ltt-server-backup-", dir=OPERATOR) as temporary:
+    with tempfile.TemporaryDirectory(prefix="pts-server-backup-", dir=OPERATOR) as temporary:
         staging = Path(temporary)
         for volume in ("sync-data", "caddy-data", "caddy-config"):
             with (staging / f"{volume}.tar").open("wb") as stream:
-                subprocess.run(["docker", "run", "--rm", "--network", "none", "--user", "0", "--entrypoint", "tar", "--volume", f"{PROJECT}_{volume}:/source:ro", "ltt-sync-server:dev", "-C", "/source", "-cf", "-", "."], stdout=stream, check=True)
+                subprocess.run(["docker", "run", "--rm", "--network", "none", "--user", "0", "--entrypoint", "tar", "--volume", f"{PROJECT}_{volume}:/source:ro", "pts-sync-server:dev", "-C", "/source", "-cf", "-", "."], stdout=stream, check=True)
         shutil.copy2(ENV, staging / "compose.env")
         with tarfile.open(path, "w:gz") as archive:
             for item in staging.iterdir():
@@ -146,8 +157,8 @@ def restore(path):
     for volume in ("sync-data", "caddy-data", "caddy-config"):
         check = subprocess.run(["docker", "volume", "inspect", f"{PROJECT}_{volume}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if check.returncode == 0:
-            raise RuntimeError("Restore requires a clean deployment with no existing ltt-sync volumes; existing volumes are never removed")
-    with tempfile.TemporaryDirectory(prefix="ltt-server-restore-", dir=OPERATOR) as temporary:
+            raise RuntimeError("Restore requires a clean deployment with no existing pts-sync volumes; existing volumes are never removed")
+    with tempfile.TemporaryDirectory(prefix="pts-server-restore-", dir=OPERATOR) as temporary:
         staging = Path(temporary)
         with tarfile.open(path, "r:gz") as archive:
             entries = archive.getmembers()
@@ -165,7 +176,7 @@ def restore(path):
         for volume in ("sync-data", "caddy-data", "caddy-config"):
             run(["docker", "volume", "create", f"{PROJECT}_{volume}"])
             with (staging / f"{volume}.tar").open("rb") as stream:
-                subprocess.run(["docker", "run", "--interactive", "--rm", "--network", "none", "--user", "0", "--entrypoint", "tar", "--volume", f"{PROJECT}_{volume}:/target", "ltt-sync-server:dev", "-C", "/target", "-xf", "-"], stdin=stream, check=True)
+                subprocess.run(["docker", "run", "--interactive", "--rm", "--network", "none", "--user", "0", "--entrypoint", "tar", "--volume", f"{PROJECT}_{volume}:/target", "pts-sync-server:dev", "-C", "/target", "-xf", "-"], stdin=stream, check=True)
         private_file(OPERATOR / f"before-restore-{uuid.uuid4()}.env", ENV.read_bytes())
         restored = OPERATOR / f".restored-{uuid.uuid4()}.env"
         private_file(restored, (staging / "compose.env").read_bytes())
@@ -176,7 +187,7 @@ def restore(path):
 def main():
     global PROJECT, OPERATOR, ENV
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--project", default=PROJECT, help="Separate Compose project for isolated restore checks")
+    parser.add_argument("--project", default=None, help="Separate Compose project for isolated restore checks")
     parser.add_argument("--operator-dir", type=Path, default=OPERATOR, help="Absolute private operator directory")
     commands = parser.add_subparsers(dest="command", required=True)
     for command in ("init", "down", "status", "ca", "fixture", "check", "check-asr", "asr-check", "info"):
@@ -194,8 +205,10 @@ def main():
     for command in ("backup", "restore"):
         item = commands.add_parser(command); item.add_argument("path", type=Path)
     args = parser.parse_args()
-    if not re.fullmatch(r"ltt-sync(?:-[a-z0-9-]{1,30})?", args.project):
-        raise RuntimeError("Project name must be ltt-sync or ltt-sync-<test suffix>")
+    if args.project is None:
+        args.project = "ltt-sync" if args.operator_dir.parent.name == "ltt-sync" else "pts-sync"
+    if not re.fullmatch(r"(?:pts|ltt)-sync(?:-[a-z0-9-]{1,30})?", args.project):
+        raise RuntimeError("Project name must be pts-sync or pts-sync-<test suffix> (legacy ltt-sync is accepted)")
     if not args.operator_dir.is_absolute():
         raise RuntimeError("Operator directory must be absolute")
     PROJECT, OPERATOR = args.project, args.operator_dir

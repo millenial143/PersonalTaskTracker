@@ -92,7 +92,7 @@ export function TaskList({ views, startNumber, label, disabled, openingDisabled,
           if (!writable || !orderEtag) { event.preventDefault(); return; }
           drag.current = { view, orderEtag }; setDragId(view.task.id); setHint(null);
           event.dataTransfer.effectAllowed = 'move';
-          event.dataTransfer.setData('application/x-ltt-task', view.task.id);
+          event.dataTransfer.setData('application/x-pts-task', view.task.id);
           event.dataTransfer.setData('text/plain', view.task.title);
         }} onDragEnd={clearDrag}><GripVertical size={17} aria-hidden="true" /></button>
       <span className={styles.taskNumber} aria-label={`Номер задачи: ${startNumber + index}`}>{startNumber + index}</span>

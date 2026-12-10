@@ -1,4 +1,4 @@
-package dev.ltt.mobile
+package dev.pts.mobile
 
 import org.junit.Assert.*
 import org.junit.Test

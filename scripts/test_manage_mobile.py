@@ -28,9 +28,9 @@ class ManualLaunchTests(unittest.TestCase):
             target = self.sdk / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.touch()
-        (self.artifacts / "PersonalTaskTracker-debug.apk").touch()
+        (self.artifacts / "PersonalTrackingSystem-debug.apk").touch()
         self.calls = []
-        self.identity = b"ltt_mobile_user_api36\nOK\n"
+        self.identity = b"pts_mobile_user_api36\nOK\n"
         for name, value in [("SDK", self.sdk), ("ARTIFACTS", self.artifacts), ("TOOLS", self.root / "tools")]:
             context = patch.object(MOBILE, name, value)
             context.start()
@@ -49,7 +49,7 @@ class ManualLaunchTests(unittest.TestCase):
         return subprocess.CompletedProcess(args, 0, stdout=output, stderr=b"")
 
     def test_missing_apk_never_starts_adb_or_build(self):
-        (self.artifacts / "PersonalTaskTracker-debug.apk").unlink()
+        (self.artifacts / "PersonalTrackingSystem-debug.apk").unlink()
         with patch.object(MOBILE, "run") as command:
             with self.assertRaisesRegex(RuntimeError, "mobile.sh build"):
                 MOBILE.manual_emulator(argparse.Namespace(reverse_port=None))
@@ -62,6 +62,17 @@ class ManualLaunchTests(unittest.TestCase):
         self.assertTrue(any("install" in call and "-r" in call for call in self.calls))
         self.assertTrue(any(call[-3:] == ["reverse", "tcp:18444", "tcp:18444"] for call in self.calls))
         self.assertFalse(any("clear" in call or "kill-server" in call for call in self.calls))
+
+    def test_reuses_pre_pts_avd_and_retained_apk_without_reset(self):
+        legacy = self.root / "tools/android-avd/ltt_mobile_user_api36.avd"
+        legacy.mkdir(parents=True)
+        self.identity = b"ltt_mobile_user_api36\nOK\n"
+        (self.artifacts / "PersonalTrackingSystem-debug.apk").rename(self.artifacts / "PersonalTaskTracker-debug.apk")
+        with patch.object(MOBILE, "run", side_effect=self.command), patch.object(MOBILE.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout=b"1\n")), patch.object(MOBILE.subprocess, "Popen") as launch:
+            MOBILE.manual_emulator(argparse.Namespace(reverse_port=None))
+        launch.assert_not_called()
+        self.assertTrue(any(call[-1] == "dev.ltt.mobile/.MainActivity" for call in self.calls))
+        self.assertFalse(any("clear" in call for call in self.calls))
 
     def test_foreign_avd_is_rejected_before_install(self):
         self.identity = b"another-avd\nOK\n"

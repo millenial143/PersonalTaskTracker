@@ -21,7 +21,7 @@ import uuid
 
 import verify_stage1 as base
 
-base.TITLE = "Local Task Tracker"
+base.TITLE = "Personal Tracking System"
 
 
 class Harness(base.Harness):
@@ -79,7 +79,7 @@ class Harness(base.Harness):
             from PySide6.QtGui import QGuiApplication
             from PySide6.QtCore import QMimeData, QByteArray
             self.QMimeData, self.QByteArray = QMimeData, QByteArray
-            self.qt_app = QGuiApplication.instance() or QGuiApplication(["ltt-gui-verifier"])
+            self.qt_app = QGuiApplication.instance() or QGuiApplication(["pts-gui-verifier"])
             self.qt_app.setQuitOnLastWindowClosed(False)
             glib_pump = base.EVENT_PUMP
             def pump_both():

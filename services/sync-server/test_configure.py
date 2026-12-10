@@ -22,7 +22,7 @@ SPEC.loader.exec_module(CONFIGURE)
 
 class ConfigureTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(prefix="ltt-sync-config-")
+        self.temporary = tempfile.TemporaryDirectory(prefix="pts-sync-config-")
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         (self.root / "Dockerfile").touch()
@@ -30,7 +30,7 @@ class ConfigureTests(unittest.TestCase):
 
     def args(self, **overrides):
         values = dict(output=self.root, non_interactive=True, address="192.168.1.50", bind="0.0.0.0", https_port=18000,
-                      http_port=18080, project="ltt-sync-test", tls="internal", asr_url="", llm_url="",
+                      http_port=18080, project="pts-sync-test", tls="internal", asr_url="", llm_url="",
                       allow_processing_http=False, processing_ca=None)
         values.update(overrides)
         return argparse.Namespace(**values)
@@ -48,11 +48,13 @@ class ConfigureTests(unittest.TestCase):
         compose = json.loads((self.root / "compose.yaml").read_text())
         self.assertEqual(compose["services"]["caddy"]["ports"], ["127.0.0.1:18000:443"])
         self.assertIn("https://localhost:18000", result.stdout)
+        self.assertEqual(compose["name"], "pts-sync")
+        self.assertEqual(compose["services"]["sync"]["image"], "pts-sync-server:local")
         self.assertNotIn("default_sni", (self.root / "Caddyfile").read_text())
 
     def test_internal_ip_selects_certificate_for_clients_without_sni(self):
         for address, site in (("127.0.0.1", "127.0.0.1:443"), ("::1", "[::1]:443")):
-            with self.subTest(address=address), tempfile.TemporaryDirectory(prefix="ltt-sync-ip-") as temporary:
+            with self.subTest(address=address), tempfile.TemporaryDirectory(prefix="pts-sync-ip-") as temporary:
                 root = Path(temporary)
                 (root / "Dockerfile").touch()
                 (root / "Cargo.toml").touch()
@@ -71,10 +73,10 @@ class ConfigureTests(unittest.TestCase):
         self.assertEqual(compose["services"]["sync"]["build"]["context"], ".")
         self.assertNotIn("ports", compose["services"]["sync"])
         self.assertNotIn("whisper", (self.root / "compose.yaml").read_text())
-        self.assertIn("LTT_ASR_URL=\n", (self.root / "runtime.env").read_text())
+        self.assertIn("PTS_ASR_URL=\n", (self.root / "runtime.env").read_text())
         self.assertEqual(stat.S_IMODE((self.root / "runtime.env").stat().st_mode), stat.S_IMODE(ordinary.stat().st_mode))
         self.assertIn("tls internal", (self.root / "Caddyfile").read_text())
-        self.assertEqual((self.root / ".env").read_text(), "COMPOSE_PROJECT_NAME=ltt-sync-test\n")
+        self.assertEqual((self.root / ".env").read_text(), "COMPOSE_PROJECT_NAME=pts-sync-test\n")
         original = (self.root / "runtime.env").read_bytes()
         with patch("builtins.input", return_value="n"):
             self.generate(self.args())
@@ -83,7 +85,7 @@ class ConfigureTests(unittest.TestCase):
     def test_generation_does_not_require_chmod(self):
         with patch.object(CONFIGURE.os, "fchmod", side_effect=AssertionError("fchmod must not be used")):
             self.generate(self.args())
-        self.assertEqual((self.root / "runtime.env").read_text().splitlines()[0], "LTT_ASR_URL=")
+        self.assertEqual((self.root / "runtime.env").read_text().splitlines()[0], "PTS_ASR_URL=")
 
     def test_overwrite_requires_explicit_y_even_with_non_interactive(self):
         self.generate(self.args())
@@ -152,13 +154,37 @@ class ConfigureTests(unittest.TestCase):
 
     def test_remote_keys_remain_literal_and_are_not_printed(self):
         key = "a$variable#quote'\"\\literal"
-        with patch.dict(os.environ, {"LTT_ASR_KEY": key, "LTT_LLM_KEY": "second-token"}):
+        with patch.dict(os.environ, {"PTS_ASR_KEY": key, "PTS_LLM_KEY": "second-token"}):
             output = self.generate(self.args(asr_url="https://asr.example.com/prefix", llm_url="https://llm.example.com"))
         self.assertNotIn(key, output)
-        self.assertIn("LTT_ASR_KEY=" + key + "\n", (self.root / "runtime.env").read_text())
+        self.assertIn("PTS_ASR_KEY=" + key + "\n", (self.root / "runtime.env").read_text())
         compose = json.loads((self.root / "compose.yaml").read_text())
         self.assertEqual(compose["services"]["sync"]["env_file"], [{"path": "runtime.env", "format": "raw"}])
         self.assertNotIn(key, (self.root / ".env").read_text())
+
+    def test_existing_legacy_project_keeps_its_volume_namespace(self):
+        self.generate(self.args(project="ltt-sync"))
+        with patch("builtins.input", return_value="y"):
+            output = self.generate(self.args(project=None))
+        compose = json.loads((self.root / "compose.yaml").read_text())
+        self.assertEqual(compose["name"], "ltt-sync")
+        self.assertIn("ltt-sync", output)
+        self.assertEqual((self.root / ".env").read_text(), "COMPOSE_PROJECT_NAME=ltt-sync\n")
+
+    def test_unidentified_existing_project_is_not_replaced_by_a_new_namespace(self):
+        (self.root / "compose.yaml").write_text("services: {}\n")
+        with self.assertRaisesRegex(ValueError, "имя существующего"):
+            self.generate(self.args(project=None))
+        self.assertEqual((self.root / "compose.yaml").read_text(), "services: {}\n")
+
+    def test_legacy_processing_environment_and_primary_priority(self):
+        with patch.dict(os.environ, {"LTT_ASR_KEY": "old-asr", "LTT_LLM_KEY": "old-llm"}, clear=True):
+            self.generate(self.args(asr_url="https://asr.example.com", llm_url="https://llm.example.com"))
+        self.assertIn("PTS_ASR_KEY=old-asr\n", (self.root / "runtime.env").read_text())
+        with patch.dict(os.environ, {"LTT_ASR_KEY": "old", "PTS_ASR_KEY": "new"}, clear=True):
+            self.assertEqual(CONFIGURE.processing_key("PTS_ASR_KEY"), "new")
+        with patch.dict(os.environ, {"LTT_ASR_KEY": "old", "PTS_ASR_KEY": ""}, clear=True):
+            self.assertEqual(CONFIGURE.processing_key("PTS_ASR_KEY"), "")
 
     def test_partial_or_untrusted_processing_config_is_rejected(self):
         with self.assertRaises(ValueError):
@@ -174,7 +200,7 @@ class ConfigureTests(unittest.TestCase):
     def test_public_tls_and_custom_ca(self):
         ca = self.root / "public.crt"
         ca.write_text(ssl.DER_cert_to_PEM_cert(ssl.create_default_context().get_ca_certs(binary_form=True)[0]))
-        with patch.dict(os.environ, {"LTT_ASR_KEY": "asr-token", "LTT_LLM_KEY": "llm-token"}):
+        with patch.dict(os.environ, {"PTS_ASR_KEY": "asr-token", "PTS_LLM_KEY": "llm-token"}):
             self.generate(self.args(address="sync.example.com", tls="public", https_port=443, http_port=80,
                                    asr_url="https://asr.example.com", llm_url="https://llm.example.com", processing_ca=ca))
         compose = json.loads((self.root / "compose.yaml").read_text())

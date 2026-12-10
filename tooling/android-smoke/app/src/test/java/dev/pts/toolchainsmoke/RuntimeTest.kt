@@ -1,4 +1,4 @@
-package dev.ltt.toolchainsmoke
+package dev.pts.toolchainsmoke
 
 import org.junit.Assert.assertEquals
 import org.junit.Test

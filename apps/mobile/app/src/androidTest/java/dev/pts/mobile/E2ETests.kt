@@ -1,4 +1,4 @@
-package dev.ltt.mobile
+package dev.pts.mobile
 
 import android.content.Intent
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -51,7 +51,7 @@ class E2ETests {
         val result = JSONObject().put("task_recording_id", rows[0].id).put("diary_recording_id", rows[1].id).put("project_id", project)
             .put("tls_custom_ca_verified", ca.isNotEmpty())
         File(context.filesDir, "e2e/result.json").writeText(result.toString())
-        println("LTT_E2E_RESULT=$result")
+        println("PTS_E2E_RESULT=$result")
         context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 }

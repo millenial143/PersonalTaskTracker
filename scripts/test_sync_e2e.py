@@ -22,7 +22,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-MARKER = "ltt-isolated-sync-e2e-v1"
+MARKER = "pts-isolated-sync-e2e-v1"
 
 
 def identifier() -> str:
@@ -83,7 +83,7 @@ class Harness:
             self.state = json.loads(self.manifest_path.read_text())
             self.desktop_key = read_key(self.root / "desktop.key")
             self.mobile_key = read_key(self.root / "mobile.key")
-        if self.state.get("marker") != MARKER:
+        if self.state.get("marker") not in (MARKER, "ltt-isolated-sync-e2e-v1"):
             raise RuntimeError("State marker mismatch")
         self.endpoint = self.state["endpoint"]
         url = urllib.parse.urlsplit(self.endpoint)
@@ -226,7 +226,7 @@ class Harness:
         assert len(matches) == 1, "Audio recording must create exactly one desktop task"
         assert matches[0]["description"] == task_record["transcript"], "Desktop description must preserve exact ASR text"
         assert matches[0]["title"] == task_record["result_text"].strip()[:300].strip()
-        assert sum(task.get("extensions", {}).get("ltt.voice_recording_id") == task_record["id"] for task in tasks) == 1
+        assert sum(task.get("extensions", {}).get("pts.voice_recording_id", task.get("extensions", {}).get("ltt.voice_recording_id")) == task_record["id"] for task in tasks) == 1
         assert len(tasks) == 2, "Fixture must contain only the original task and one voice task"
         assert matches[0].get("due") is None
         assert any(task["id"] == self.state["seed_task_id"] for task in tasks), "Existing desktop task was lost"
@@ -285,7 +285,7 @@ class Harness:
             return "not tested: explicit localhost HTTP endpoint"
         self.cli("test")
         wrong_ca = self.root / "wrong-ca.pem"
-        result = subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=LTT E2E unrelated CA", "-keyout", str(self.root / "wrong-ca.key"), "-out", str(wrong_ca)], capture_output=True, timeout=30)
+        result = subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=PTS E2E unrelated CA", "-keyout", str(self.root / "wrong-ca.key"), "-out", str(wrong_ca)], capture_output=True, timeout=30)
         if result.returncode:
             raise RuntimeError("Could not generate an unrelated test CA")
         try:

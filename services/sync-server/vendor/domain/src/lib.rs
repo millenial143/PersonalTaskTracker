@@ -753,15 +753,17 @@ impl Task {
                 }
             }
         }
-        if self
-            .extensions
-            .get("ltt.requires_user")
-            .is_some_and(|value| !value.is_boolean())
-        {
-            return Err(ApiError::field(
-                "extensions.ltt.requires_user",
-                "Пометка «Задача для пользователя» должна быть boolean",
-            ));
+        for key in ["pts.requires_user", "ltt.requires_user"] {
+            if self
+                .extensions
+                .get(key)
+                .is_some_and(|value| !value.is_boolean())
+            {
+                return Err(ApiError::field(
+                    &format!("extensions.{key}"),
+                    "Пометка «Задача для пользователя» должна быть boolean",
+                ));
+            }
         }
         if serde_json::to_vec(&self.extensions).unwrap().len() > 16384 {
             return Err(ApiError::field("extensions", "Расширения превышают 16 KiB"));

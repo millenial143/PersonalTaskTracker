@@ -1,4 +1,4 @@
-package dev.ltt.mobile
+package dev.pts.mobile
 
 import androidx.room.*
 import kotlinx.coroutines.flow.Flow

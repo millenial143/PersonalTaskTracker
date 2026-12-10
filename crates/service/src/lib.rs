@@ -28,8 +28,8 @@ pub const SERVICE_VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_MESSAGE: usize = 1024 * 1024;
 const MAX_TEXT: usize = 64 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
-pub use ltt_domain::ApiError;
-use ltt_domain::ErrorCode;
+pub use pts_domain::ApiError;
+use pts_domain::ErrorCode;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -62,9 +62,9 @@ struct Paths {
 
 #[derive(Parser)]
 #[command(
-    name = "ltt",
+    name = "pts",
     version,
-    about = "Local Task Tracker stage 1 diagnostic service"
+    about = "Personal Tracking System stage 1 diagnostic service"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -107,10 +107,13 @@ enum CliCommand {
     },
 }
 
-/// Full argv, including argv[0]. Both the packaged application and `ltt` may use
-/// the `--ltt-cli` dispatch marker so an AppImage can invoke its headless mode.
+/// Full argv, including argv[0]. Both the packaged application and `pts` may use
+/// the `--pts-cli` dispatch marker so an AppImage can invoke its headless mode.
 pub fn run_cli(mut args: Vec<OsString>) -> Result<(), String> {
-    if args.get(1).is_some_and(|arg| arg == "--ltt-cli") {
+    if args
+        .get(1)
+        .is_some_and(|arg| arg == "--pts-cli" || arg == "--ltt-cli")
+    {
         args.remove(1);
     }
     let cli = match Cli::try_parse_from(args) {
@@ -138,7 +141,7 @@ pub fn run_cli(mut args: Vec<OsString>) -> Result<(), String> {
             method,
             params,
         } => {
-            let params = ltt_domain::strict_json(params.as_bytes()).map_err(display)?;
+            let params = pts_domain::strict_json(params.as_bytes()).map_err(display)?;
             let result = tracker_request(&data_dir, &method, params)
                 .map_err(|e| serde_json::to_string(&e).unwrap())?;
             println!(
@@ -167,7 +170,7 @@ pub fn ensure_service(executable: &Path, data_dir: &Path) -> Result<ProbeStatus,
     }
     let log = safe_open(&paths.data.join("service.log"), true, true)?;
     let mut child = Command::new(executable)
-        .arg("--ltt-cli")
+        .arg("--pts-cli")
         .arg("service")
         .arg("--data-dir")
         .arg(&paths.data)
@@ -249,7 +252,17 @@ impl Paths {
         }
         let data = data_dir.canonicalize().map_err(display)?;
         let digest = format!("{:x}", Sha256::digest(data.as_os_str().as_encoded_bytes()));
-        let base = PathBuf::from(format!("/tmp/ltt-stage1-{}", uid()));
+        let current_base = PathBuf::from(format!("/tmp/pts-stage1-{}", uid()));
+        let legacy_base = PathBuf::from(format!("/tmp/ltt-stage1-{}", uid()));
+        // Reuse an existing installation socket/lock so an old live service is
+        // detected through the version handshake instead of starting twice.
+        let base = if current_base.join(&digest[..24]).exists()
+            || !legacy_base.join(&digest[..24]).exists()
+        {
+            current_base
+        } else {
+            legacy_base
+        };
         let runtime = base.join(&digest[..24]);
         if create {
             private_dir(&base)?;
@@ -559,7 +572,7 @@ fn handle_connection(mut stream: UnixStream, paths: &Paths, secret: &str) -> Res
             if method.starts_with("access.") {
                 return access::owner_request(paths, method, params);
             }
-            ltt_storage::Store::new(&paths.data).and_then(|store| {
+            pts_storage::Store::new(&paths.data).and_then(|store| {
                 store
                     .for_caller(
                         &caller
@@ -651,7 +664,7 @@ fn read_message(reader: &mut BufReader<UnixStream>) -> Result<Value, String> {
     if bytes.len() > MAX_MESSAGE || bytes.last() != Some(&b'\n') {
         return Err("INVALID_MESSAGE: отсутствует граница или превышен лимит".into());
     }
-    ltt_domain::strict_json(&bytes).map_err(display)
+    pts_domain::strict_json(&bytes).map_err(display)
 }
 
 fn send_result(stream: &mut UnixStream, id: Value, result: Value) -> Result<(), String> {
@@ -757,10 +770,12 @@ fn rpc_with_credential(
 }
 
 pub fn default_data_dir() -> Result<PathBuf, String> {
-    if let Some(path) = std::env::var_os("LTT_DATA_DIR") {
+    if let Some(path) =
+        std::env::var_os("PTS_DATA_DIR").or_else(|| std::env::var_os("LTT_DATA_DIR"))
+    {
         let path = PathBuf::from(path);
         if !path.is_absolute() {
-            return Err("LTT_DATA_DIR должен быть абсолютным".into());
+            return Err("PTS_DATA_DIR должен быть абсолютным".into());
         }
         return Ok(path);
     }
@@ -771,7 +786,13 @@ pub fn default_data_dir() -> Result<PathBuf, String> {
     if !root.is_absolute() {
         return Err("Каталог данных должен быть абсолютным".into());
     }
-    Ok(root.join("ltt-stage2"))
+    let current = root.join("pts-stage2");
+    let legacy = root.join("ltt-stage2");
+    Ok(if current.exists() || !legacy.exists() {
+        current
+    } else {
+        legacy
+    })
 }
 pub fn profile_request(
     data_dir: &Path,
@@ -811,7 +832,7 @@ pub fn ensure_profile_service(
     }
     let log = safe_open(&paths.data.join("service.log"), true, true)?;
     let mut child = Command::new(executable)
-        .arg("--ltt-cli")
+        .arg("--pts-cli")
         .arg("service")
         .arg("--data-dir")
         .arg(data_dir)

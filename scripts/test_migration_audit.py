@@ -11,7 +11,7 @@ import migration_audit as audit
 
 class MigrationAuditTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir="/tmp", prefix="ltt-audit-test-")
+        self.temp = tempfile.TemporaryDirectory(dir="/tmp", prefix="pts-audit-test-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.data = self.root / "data"
