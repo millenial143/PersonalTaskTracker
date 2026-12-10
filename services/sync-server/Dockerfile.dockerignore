@@ -1,0 +1,10 @@
+**
+!Cargo.toml
+!crates
+!crates/domain
+!crates/domain/**
+!services
+!services/sync-server
+!services/sync-server/**
+**/target
+**/*.log

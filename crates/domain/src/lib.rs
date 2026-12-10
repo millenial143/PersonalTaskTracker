@@ -70,6 +70,12 @@ fn require_fields(schema: &mut schemars::Schema) {
         schema.insert("required".into(), Value::Array(names));
     }
 }
+fn project_view_fields(schema: &mut schemars::Schema) {
+    require_fields(schema);
+    if let Some(Value::Array(required)) = schema.get_mut("required") {
+        required.retain(|name| name.as_str() != Some("parent_project_id"));
+    }
+}
 
 pub type Result<T> = std::result::Result<T, ApiError>;
 
@@ -285,11 +291,14 @@ pub struct Diagnostic {
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-#[schemars(transform = require_fields)]
+#[schemars(transform = project_view_fields)]
 pub struct ProjectView {
     pub project: Option<Project>,
     pub project_id: Uuid,
     pub canonical_path: String,
+    /// Portable hierarchy for a project without a local folder mapping.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_project_id: Option<Uuid>,
     pub name: String,
     pub availability: Availability,
     pub etag: Option<String>,

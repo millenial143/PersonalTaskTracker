@@ -6,6 +6,7 @@ mod legacy;
 mod queries;
 #[cfg(test)]
 mod sqlite_tests;
+pub mod sync;
 
 pub use database::{active_database_id, database_info};
 use ltt_domain::*;
@@ -306,6 +307,7 @@ impl SqlStore<'_> {
             name: project.name.clone(),
             project: Some(project),
             canonical_path: path,
+            parent_project_id: sync::project_parent(self.conn, id)?,
             etag: Some(hash(raw.as_bytes())),
             availability,
             diagnostics,

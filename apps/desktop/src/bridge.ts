@@ -27,6 +27,11 @@ export function connectProject(path: string, requestId: string): Promise<Project
 }
 export function chooseProjectFolder(): Promise<string | null> { return invoke('choose_project_folder'); }
 export function getDatabase(): Promise<DatabaseInfo> { return request('database.get', {}, false); }
+export async function syncRequest<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  if (!databaseContext) throw normalizeError(new Error('База ещё не открыта'));
+  try { return await invoke<T>('sync_request', { expectedDatabase: databaseContext, method, params }); }
+  catch (error) { throw normalizeError(error); }
+}
 export function chooseDatabaseFile(mode: 'create' | 'open' | 'export'): Promise<string | null> { return invoke('choose_database_file', { mode }); }
 export function changeDatabase(mode: 'create' | 'open' | 'export', path: string, requestId: string): Promise<DatabaseInfo> { return request(`database.${mode}`, { path, request_id: requestId }); }
 export function getInstructions(projectId?: string): Promise<InstructionsSettings> { return request('instructions.get', { ...(projectId ? { project_id: projectId } : {}) }); }

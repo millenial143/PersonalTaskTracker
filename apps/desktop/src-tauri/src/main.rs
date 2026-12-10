@@ -9,6 +9,23 @@ struct TrackerState {
     executable: PathBuf,
 }
 
+#[tauri::command]
+async fn sync_request(
+    state: State<'_, TrackerState>,
+    expected_database: String,
+    method: String,
+    params: Value,
+) -> Result<Value, Value> {
+    let root = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        ltt_service::sync::request(&root, &expected_database, &method, params).map_err(|error| {
+            serde_json::to_value(error).unwrap_or_else(|_| bridge_error("Ошибка синхронизации"))
+        })
+    })
+    .await
+    .map_err(|_| bridge_error("Ошибка фоновой синхронизации"))?
+}
+
 fn bridge_error(message: impl Into<String>) -> Value {
     json!({"code":"INTEGRATION_UNAVAILABLE", "message":message.into(), "field_errors":{}, "retryable":true, "request_id":null, "current":null})
 }
@@ -236,6 +253,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            sync_request,
             tracker_bootstrap,
             tracker_request,
             agent_configuration,

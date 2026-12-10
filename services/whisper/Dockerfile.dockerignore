@@ -1,0 +1,5 @@
+**
+!services
+!services/whisper
+!services/whisper/**
+**/__pycache__

@@ -535,6 +535,39 @@ fn schema(conn: &Connection, id: Uuid, personal: Uuid) -> Result<()> {
     .map_err(sql)?;
     Ok(())
 }
+pub(super) fn restore_from_records(
+    requested: &Path,
+    id: Uuid,
+    personal: Uuid,
+    populate: impl FnOnce(&Connection) -> Result<()>,
+) -> Result<()> {
+    let target = new_path(requested)?;
+    let staging = target
+        .parent()
+        .unwrap()
+        .join(format!(".ltt-restore-{}.sqlite3", Uuid::new_v4()));
+    let result = (|| {
+        reserve(&staging)?;
+        let mut connection = connect(&staging)?;
+        schema(&connection, id, personal)?;
+        let transaction = connection.transaction().map_err(sql)?;
+        populate(&transaction)?;
+        transaction.commit().map_err(sql)?;
+        verify(&connection, &staging)?;
+        drop(connection);
+        File::open(&staging).map_err(io)?.sync_all().map_err(io)?;
+        publish_new(&staging, &target)?;
+        File::open(target.parent().unwrap())
+            .map_err(io)?
+            .sync_all()
+            .map_err(io)
+    })();
+    if staging.exists() {
+        let _ = fs::remove_file(&staging);
+    }
+    result
+}
+
 fn fresh(path: &Path, identity: Option<Uuid>, operation: Option<Uuid>) -> Result<Locator> {
     reserve(path)?;
     let result = (|| {

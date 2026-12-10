@@ -13,6 +13,8 @@ __pycache__/
 
 # Rust build and diagnostic files (from the GitHub repository template).
 debug/
+!apps/mobile/app/src/debug/
+!apps/mobile/app/src/debug/**
 target/
 **/*.rs.bk
 *.pdb

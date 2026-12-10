@@ -1,0 +1,65 @@
+services:
+  sync:
+    image: ltt-sync-server:dev
+    build:
+      context: .
+      dockerfile: services/sync-server/Dockerfile
+    environment:
+      LTT_ASR_URL: http://whisper:8000
+      LTT_ASR_KEY: ${LTT_ASR_KEY:?Run server.sh init}
+      LTT_LLM_URL: ${LTT_LLM_URL:-http://llm:8000}
+      LTT_LLM_KEY: ${LTT_LLM_KEY:?Run server.sh init}
+    volumes:
+      - sync-data:/data
+    ports:
+      - "127.0.0.1:${LTT_DEV_HTTP_PORT:-18766}:8000"
+    read_only: true
+    tmpfs: [/tmp:size=32m]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+  whisper:
+    image: ltt-whisper-medium:dev
+    build:
+      context: .
+      dockerfile: services/whisper/Dockerfile
+      target: runtime
+    environment:
+      LTT_ASR_KEY: ${LTT_ASR_KEY:?Run server.sh init}
+    volumes:
+      - ${LTT_MODEL_DIR:-./.cache/mobile-tools/models/whisper-medium}:/models/medium:ro
+    read_only: true
+    tmpfs: [/tmp:size=640m]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+  llm:
+    image: ltt-sync-mock-llm:dev
+    build:
+      context: ./services/mock-llm
+    environment:
+      MOCK_LLM_TOKEN: ${LTT_LLM_KEY:?Run server.sh init}
+    read_only: true
+    tmpfs: [/tmp:size=16m]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+  caddy:
+    image: caddy:2.10.2-alpine
+    environment:
+      LTT_TLS_ADDRESS: ${LTT_TLS_ADDRESS:-localhost}
+    ports:
+      - "${LTT_TLS_BIND:-127.0.0.1}:${LTT_TLS_PORT:-18443}:443"
+      - "${LTT_TLS_BIND:-127.0.0.1}:${LTT_HTTP_PORT:-18080}:80"
+    volumes:
+      - ${LTT_CADDY_CONFIG:-./deploy/Caddyfile}:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      sync:
+        condition: service_healthy
+    restart: unless-stopped
+volumes:
+  sync-data:
+  caddy-data:
+  caddy-config:

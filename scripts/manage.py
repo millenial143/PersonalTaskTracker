@@ -472,6 +472,8 @@ def main(argv=None):
     descriptions = {"run": "Открыть готовую сборку", "restart": "Закрыть окно и службу выбранного хранилища, затем открыть актуальную сборку", "stop": "Остановить окно и службу выбранного хранилища", "status": "Показать состояние службы", "build": "Собрать AppImage и сохранить предыдущую сборку", "check": "Выполнить проверки без изменения пользовательских задач", "dev": "Запустить разработку с отдельными данными ltt-dev"}
     for action, description in descriptions.items():
         child = sub.add_parser(action, help=description, description=description)
+        if action in {"run", "restart", "stop", "status"}:
+            child.add_argument("--data-dir", metavar="ABS", help="Абсолютная папка данных; переопределяет LTT_DATA_DIR")
         if action == "build":
             child.add_argument("--verbose", action="store_true", help="Подробный вывод сборки и упаковки Tauri")
         if action == "check":
@@ -479,6 +481,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     manager = Manager()
     try:
+        if getattr(args, "data_dir", None) is not None:
+            manager.env["LTT_DATA_DIR"] = args.data_dir
+            manager.data_dir()  # Validate before any process or filesystem action.
         if args.action == "build":
             manager.build(verbose=args.verbose)
         elif args.action == "check":

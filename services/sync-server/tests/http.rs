@@ -1,0 +1,463 @@
+use axum::{Json, Router, http::StatusCode, routing::post};
+use ltt_sync_server::{Models, Shared, State, api, hash, now, store, worker};
+use serde_json::{Value, json};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+use uuid::Uuid;
+
+struct Harness {
+    _dir: tempfile::TempDir,
+    state: Shared,
+    base: String,
+    key: String,
+    device: String,
+    mobile: String,
+    project: Uuid,
+    database: Uuid,
+    personal: Uuid,
+    server: tokio::task::JoinHandle<()>,
+}
+impl Drop for Harness {
+    fn drop(&mut self) {
+        self.server.abort()
+    }
+}
+async fn harness(models: Option<Models>) -> Harness {
+    let dir = tempfile::tempdir().unwrap();
+    let state = State::open(dir.path().into(), models).unwrap();
+    let (device, key) = store::issue_key(&state.lock().unwrap(), "desktop", "desktop").unwrap();
+    let (_, mobile) = store::issue_key(&state.lock().unwrap(), "phone", "mobile").unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let cloned = state.clone();
+    let server =
+        tokio::spawn(async move { axum::serve(listener, api::router(cloned)).await.unwrap() });
+    let personal = ltt_domain::Project::new("Личное".into());
+    let project = ltt_domain::Project::new("Project".into());
+    let database = Uuid::new_v4();
+    let request = store::SyncRequest {
+        request_id: Uuid::new_v4(),
+        database_id: database,
+        personal_project_id: personal.id,
+        changes: vec![
+            store::Change {
+                kind: "project".into(),
+                id: personal.id.to_string(),
+                base_revision: 0,
+                value: json!({"project":personal,"parent_project_id":null}),
+            },
+            store::Change {
+                kind: "project".into(),
+                id: project.id.to_string(),
+                base_revision: 0,
+                value: json!({"project":project,"parent_project_id":null}),
+            },
+        ],
+    };
+    store::sync(&mut state.lock().unwrap(), &device, request).unwrap();
+    Harness {
+        _dir: dir,
+        state,
+        base,
+        key,
+        device,
+        mobile,
+        project: project.id,
+        database,
+        personal: personal.id,
+        server,
+    }
+}
+fn client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .unwrap()
+}
+async fn upload(h: &Harness, id: Uuid, kind: &str, audio: &[u8]) -> reqwest::Response {
+    let url = if kind == "task" {
+        format!(
+            "{}/v1/recordings/{id}?kind=task&project_id={}",
+            h.base, h.project
+        )
+    } else {
+        format!("{}/v1/recordings/{id}?kind=diary", h.base)
+    };
+    client()
+        .put(url)
+        .bearer_auth(&h.mobile)
+        .header("Content-Type", "audio/mpeg")
+        .header("X-Audio-SHA256", hash(audio))
+        .header("X-Created-At", "2026-12-10T00:00:00Z")
+        .body(audio.to_vec())
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn access_revocation_json_and_snapshot_cas() {
+    let h = harness(None).await;
+    let c = client();
+    assert_eq!(
+        c.get(format!("{}/v1/info", h.base))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        c.get(format!("{}/v1/snapshot", h.base))
+            .bearer_auth(&h.mobile)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    let oversized = c
+        .post(format!("{}/v1/sync", h.base))
+        .bearer_auth(&h.key)
+        .header("Content-Type", "application/json")
+        .body(vec![b' '; ltt_sync_server::SNAPSHOT_LIMIT + 1])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(oversized.status(), 413);
+    assert_eq!(
+        oversized.json::<Value>().await.unwrap()["error"]["code"],
+        "LIMIT_EXCEEDED"
+    );
+    let bad = c
+        .post(format!("{}/v1/sync", h.base))
+        .bearer_auth(&h.key)
+        .header("Content-Type", "application/json")
+        .body("{bad")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), 422);
+    assert_eq!(
+        bad.json::<Value>().await.unwrap()["error"]["code"],
+        "INVALID_DATA"
+    );
+    let id = Uuid::new_v4();
+    let request = json!({"request_id":id,"database_id":h.database,"personal_project_id":h.personal,"changes":[{"kind":"template","id":"global","base_revision":0,"value":{"text":"first"}}]});
+    let first: Value = c
+        .post(format!("{}/v1/sync", h.base))
+        .bearer_auth(&h.key)
+        .json(&request)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let repeat: Value = c
+        .post(format!("{}/v1/sync", h.base))
+        .bearer_auth(&h.key)
+        .json(&request)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(first, repeat);
+    let mut different = request.clone();
+    different["changes"][0]["value"]["text"] = json!("bad replay");
+    assert_eq!(
+        c.post(format!("{}/v1/sync", h.base))
+            .bearer_auth(&h.key)
+            .json(&different)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        409
+    );
+    different["request_id"] = json!(Uuid::new_v4());
+    let conflict: Value = c
+        .post(format!("{}/v1/sync", h.base))
+        .bearer_auth(&h.key)
+        .json(&different)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        conflict["conflicts"][0]["current"]["value"]["text"],
+        "first"
+    );
+    assert_eq!(
+        store::record(&h.state.lock().unwrap(), "template", "global")
+            .unwrap()
+            .unwrap()
+            .value["text"],
+        "first"
+    );
+    h.state
+        .lock()
+        .unwrap()
+        .execute("UPDATE devices SET revoked=1 WHERE id=?1", [&h.device])
+        .unwrap();
+    assert_eq!(
+        c.get(format!("{}/v1/snapshot", h.base))
+            .bearer_auth(&h.key)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+}
+#[tokio::test]
+async fn audio_ack_is_idempotent_and_validates_body() {
+    let h = harness(None).await;
+    let id = Uuid::new_v4();
+    let audio = b"test fixture bytes; ASR validity is a later stage";
+    assert_eq!(upload(&h, id, "task", audio).await.status(), 201);
+    assert_eq!(upload(&h, id, "task", audio).await.status(), 200);
+    assert_eq!(upload(&h, id, "task", b"different").await.status(), 409);
+    assert_eq!(
+        store::safe_read(&h.state.root.join("audio").join(format!("{id}.mp3")), 1000).unwrap(),
+        audio
+    );
+    let response = client()
+        .put(format!(
+            "{}/v1/recordings/{}?kind=task&project_id={}",
+            h.base,
+            Uuid::new_v4(),
+            Uuid::new_v4()
+        ))
+        .bearer_auth(&h.mobile)
+        .header("Content-Type", "audio/mpeg")
+        .header("X-Audio-SHA256", hash(audio))
+        .header("X-Created-At", now())
+        .body(audio.to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 422);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["error"]["code"],
+        "PROJECT_UNAVAILABLE"
+    );
+    let id2 = Uuid::new_v4();
+    let response = client()
+        .put(format!("{}/v1/recordings/{id2}?kind=diary", h.base))
+        .bearer_auth(&h.mobile)
+        .header("Content-Type", "audio/mpeg")
+        .header("X-Audio-SHA256", hash(b"not actual"))
+        .header("X-Created-At", now())
+        .body(audio.to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 422);
+    assert!(
+        store::recording(&h.state.lock().unwrap(), &id2.to_string())
+            .unwrap()
+            .is_none()
+    );
+}
+async fn models(failures: Arc<AtomicUsize>) -> (String, tokio::task::JoinHandle<()>) {
+    let router=Router::new().route("/v1/transcribe",post(||async{Json(json!({"text":"Подготовить заметки для встречи.","language":"ru","model":"medium","duration_seconds":2.0}))})).route("/v1/process",post(move|Json(v):Json<Value>|{let failures=failures.clone();async move {if failures.try_update(Ordering::SeqCst,Ordering::SeqCst,|n|n.checked_sub(1)).is_ok(){return (StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"test"})))}(StatusCode::OK,Json(json!({"mode":v["mode"],"text":format!("[MOCK] {}",v["text"].as_str().unwrap()),"model":"mock","mock":true})))}}));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (base, task)
+}
+#[tokio::test]
+async fn durable_stages_task_once_and_diary_conflict() {
+    let (url, model_task) = models(Arc::new(AtomicUsize::new(1))).await;
+    let h = harness(Some(Models {
+        asr_url: url.clone(),
+        asr_key: "test".into(),
+        llm_url: url,
+        llm_key: "test".into(),
+    }))
+    .await;
+    let id = Uuid::new_v4();
+    assert_eq!(upload(&h, id, "task", b"fixture").await.status(), 201);
+    worker::run_once(h.state.clone()).await.unwrap();
+    assert_eq!(
+        store::recording(&h.state.lock().unwrap(), &id.to_string())
+            .unwrap()
+            .unwrap()["state"],
+        "transcribed"
+    );
+    worker::run_once(h.state.clone()).await.unwrap();
+    assert!(
+        store::recording(&h.state.lock().unwrap(), &id.to_string())
+            .unwrap()
+            .unwrap()["transcript"]
+            .as_str()
+            .unwrap()
+            .contains("Подготовить")
+    );
+    h.state
+        .lock()
+        .unwrap()
+        .execute("UPDATE recordings SET next_attempt=0", [])
+        .unwrap();
+    worker::run_once(h.state.clone()).await.unwrap();
+    assert_eq!(
+        store::records(&h.state.lock().unwrap())
+            .unwrap()
+            .iter()
+            .filter(|r| r.kind == "task")
+            .count(),
+        1
+    );
+    assert!(!worker::run_once(h.state.clone()).await.unwrap());
+    assert_eq!(upload(&h, id, "task", b"fixture").await.status(), 200);
+    let diary = Uuid::new_v4();
+    upload(&h, diary, "diary", b"diary")
+        .await
+        .error_for_status()
+        .unwrap();
+    worker::run_once(h.state.clone()).await.unwrap();
+    worker::run_once(h.state.clone()).await.unwrap();
+    let list = store::diary_list(&h.state.lock().unwrap()).unwrap();
+    assert_eq!(list["files"].as_array().unwrap().len(), 2);
+    let fid = list["files"][0]["id"].as_str().unwrap();
+    let file = store::diary_file(&h.state.lock().unwrap(), fid)
+        .unwrap()
+        .unwrap();
+    assert!(store::file_identity(file["text"].as_str().unwrap(), fid));
+    let request = json!({"request_id":Uuid::new_v4(),"base_revision":1,"name":"renamed.md","text":format!("{}\nEdited",file["text"].as_str().unwrap()),"deleted":false});
+    let c = client();
+    let response = c
+        .put(format!("{}/v1/diary/files/{fid}", h.base))
+        .bearer_auth(&h.key)
+        .json(&request)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let mut stale = request.clone();
+    stale["request_id"] = json!(Uuid::new_v4());
+    let response = c
+        .put(format!("{}/v1/diary/files/{fid}", h.base))
+        .bearer_auth(&h.key)
+        .json(&stale)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 409);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "FILE_CONFLICT");
+    assert_eq!(body["current"]["file"]["revision"], 2);
+    model_task.abort();
+}
+#[test]
+fn safe_files_process_lock_and_cli_open_dont_reset_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = State::open(dir.path().into(), None).unwrap();
+    let id = Uuid::new_v4().to_string();
+    state.lock().unwrap().execute("INSERT INTO recordings(id,kind,created_at,audio_sha256,audio_bytes,state,stage) VALUES(?1,'diary',?2,'hash',1,'processing','llm')",rusqlite::params![id,now()]).unwrap();
+    let _cli = State::open(dir.path().into(), None).unwrap();
+    assert_eq!(
+        store::recording(&state.lock().unwrap(), &id)
+            .unwrap()
+            .unwrap()["state"],
+        "processing"
+    );
+    let lock = store::serve_lock(&state).unwrap();
+    assert!(store::serve_lock(&state).is_err());
+    assert_eq!(
+        store::recording(&state.lock().unwrap(), &id)
+            .unwrap()
+            .unwrap()["state"],
+        "transcribed"
+    );
+    drop(lock);
+    let secret = dir.path().join("secret");
+    std::fs::write(&secret, b"secret").unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(secret, &link).unwrap();
+    assert!(store::safe_read(&link, 100).is_err());
+}
+
+#[tokio::test]
+async fn bounded_model_stream_and_long_transcript_are_safe() {
+    use axum::{
+        body::{Body, Bytes},
+        response::Response,
+    };
+    let router = Router::new().route(
+        "/v1/transcribe",
+        post(|| async {
+            let chunks =
+                (0..5).map(|_| Ok::<_, std::io::Error>(Bytes::from(vec![b'x'; 1024 * 1024])));
+            Response::new(Body::from_stream(futures_util::stream::iter(chunks)))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let h = harness(Some(Models {
+        asr_url: url.clone(),
+        asr_key: "test".into(),
+        llm_url: url,
+        llm_key: "test".into(),
+    }))
+    .await;
+    let id = Uuid::new_v4();
+    upload(&h, id, "task", b"fixture")
+        .await
+        .error_for_status()
+        .unwrap();
+    worker::run_once(h.state.clone()).await.unwrap();
+    let value = store::recording(&h.state.lock().unwrap(), &id.to_string())
+        .unwrap()
+        .unwrap();
+    assert_eq!(value["state"], "failed");
+    assert_eq!(value["error"]["code"], "INVALID_DATA");
+    server.abort();
+
+    let transcript = "я".repeat(40_000);
+    let expected = transcript.clone();
+    let router = Router::new().route(
+        "/v1/transcribe",
+        post(move || {
+            let text = transcript.clone();
+            async move {
+                Json(json!({"text":text,"language":"ru","model":"medium","duration_seconds":120.0}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let h = harness(Some(Models {
+        asr_url: url.clone(),
+        asr_key: "test".into(),
+        llm_url: url,
+        llm_key: "test".into(),
+    }))
+    .await;
+    let id = Uuid::new_v4();
+    upload(&h, id, "diary", b"fixture")
+        .await
+        .error_for_status()
+        .unwrap();
+    worker::run_once(h.state.clone()).await.unwrap();
+    worker::run_once(h.state.clone()).await.unwrap();
+    let value = store::recording(&h.state.lock().unwrap(), &id.to_string())
+        .unwrap()
+        .unwrap();
+    assert_eq!(value["state"], "failed");
+    assert_eq!(value["error"]["code"], "TRANSCRIPT_TOO_LARGE");
+    assert_eq!(value["transcript"], expected);
+    server.abort();
+}

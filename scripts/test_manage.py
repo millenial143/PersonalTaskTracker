@@ -22,6 +22,27 @@ class ManagerTests(unittest.TestCase):
         self.manager = manage.Manager(self.root, {"HOME": str(self.root / "home")})
         self.manager.bundle.mkdir(parents=True)
 
+    def test_explicit_data_dir_overrides_environment_before_actions(self):
+        self.manager.env["LTT_DATA_DIR"] = "/unused/environment"
+        target = self.root / "isolated data"
+        for action in ("run", "restart", "stop", "status"):
+            with self.subTest(action=action), patch.object(manage, "Manager", return_value=self.manager), patch.object(self.manager, "run") as run, patch.object(self.manager, "stop") as stop, patch.object(self.manager, "status") as status, patch.object(self.manager, "runtime_lock"):
+                self.assertEqual(manage.main([action, "--data-dir", str(target)]), 0)
+                self.assertEqual(self.manager.data_dir(), target)
+                if action in ("run", "restart"):
+                    run.assert_called_once_with(target)
+                if action in ("stop", "restart"):
+                    stop.assert_called_once_with(target)
+                if action == "status":
+                    status.assert_called_once_with(target, mcp=False)
+
+    def test_explicit_data_dir_rejects_relative_or_empty_before_actions(self):
+        for value in ("", "relative"):
+            with self.subTest(value=value), patch.object(manage, "Manager", return_value=self.manager), patch.object(self.manager, "run") as run, patch.object(self.manager, "runtime_lock") as lock:
+                self.assertEqual(manage.main(["run", "--data-dir", value]), 1)
+                run.assert_not_called()
+                lock.assert_not_called()
+
     def image(self, version="0.4.1", data=b"old image"):
         path = self.manager.bundle / f"Local Task Tracker_{version}_amd64.AppImage"
         path.write_bytes(data)

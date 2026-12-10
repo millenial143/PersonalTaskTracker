@@ -673,6 +673,7 @@ impl Store {
         });
         match result {
             Ok((p, etag, availability)) => ProjectView {
+                parent_project_id: None,
                 project: Some(p.clone()),
                 project_id: p.id,
                 canonical_path: e.canonical_path.clone(),
@@ -682,6 +683,7 @@ impl Store {
                 diagnostics: vec![],
             },
             Err(error) => ProjectView {
+                parent_project_id: None,
                 project: None,
                 project_id: e.project_id,
                 canonical_path: e.canonical_path.clone(),
@@ -1000,6 +1002,7 @@ impl Store {
                 registry.revision += 1;
             }
             let result = ProjectView {
+                parent_project_id: None,
                 project: Some(project.clone()),
                 project_id: project.id,
                 canonical_path: input.path,

@@ -1,5 +1,6 @@
 mod access;
 pub mod mcp;
+pub mod sync;
 // Local tracker service with authenticated IPC; P01 probe remains diagnostic only.
 // The desktop and CLI use the same authenticated socket client. No UI file writes.
 

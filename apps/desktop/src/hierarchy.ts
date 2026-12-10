@@ -3,7 +3,7 @@ import type { ProjectView, TaskView } from './bridge';
 /** Only already connected canonical paths participate; no filesystem scanning. */
 export function projectParents(projects: ProjectView[], personalId?: string | null): Map<string, string | null> {
   const paths = new Map(projects.map(p => [p.project_id, p.canonical_path.replace(/\/+$/, '') || '/']));
-  return new Map(projects.map(project => {
+  const parents = new Map<string, string | null>(projects.map(project => {
     const path = paths.get(project.project_id)!;
     const candidates = projects.filter(parent => {
       if (project.project_id === personalId || parent.project_id === personalId || parent.project_id === project.project_id) return false;
@@ -11,8 +11,21 @@ export function projectParents(projects: ProjectView[], personalId?: string | nu
       return Boolean(project.canonical_path && parent.canonical_path) && path !== parentPath && path.startsWith(parentPath === '/' ? '/' : `${parentPath}/`);
     });
     candidates.sort((a, b) => paths.get(b.project_id)!.length - paths.get(a.project_id)!.length);
-    return [project.project_id, candidates[0]?.project_id ?? null];
+    const portable = project.parent_project_id;
+    const fallback = !project.canonical_path && portable && portable !== project.project_id && projects.some(p => p.project_id === portable) ? portable : null;
+    return [project.project_id, candidates[0]?.project_id ?? fallback];
   }));
+  // Mixed portable and filesystem relationships must never form a UI cycle.
+  for (const id of parents.keys()) {
+    const seen = new Set([id]);
+    let next = parents.get(id);
+    while (next) {
+      if (seen.has(next)) { parents.set(id, null); break; }
+      seen.add(next); next = parents.get(next);
+    }
+  }
+  if (personalId) parents.set(personalId, null);
+  return parents;
 }
 
 export function descendantIds(views: TaskView[], parentId: string): Set<string> {
