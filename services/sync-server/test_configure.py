@@ -31,7 +31,7 @@ class ConfigureTests(unittest.TestCase):
     def args(self, **overrides):
         values = dict(output=self.root, non_interactive=True, address="192.168.1.50", bind="0.0.0.0", https_port=18000,
                       http_port=18080, project="pts-sync-test", tls="internal", asr_url="", llm_url="",
-                      allow_processing_http=False, processing_ca=None)
+                      allow_processing_http=False, processing_ca=None, asr_ca=None, llm_ca=None)
         values.update(overrides)
         return argparse.Namespace(**values)
 
@@ -233,10 +233,10 @@ class ConfigureTests(unittest.TestCase):
             self.assertFalse((self.root / "runtime.env").exists())
 
     def test_interactive_llm_only_asks_both_urls_and_only_llm_key(self):
-        answers = ["", "", "", "", "", "https://llm.example.com"]
+        answers = ["", "", "", "", "", "https://llm.example.com", ""]
         with patch("builtins.input", side_effect=answers) as prompt, patch.object(CONFIGURE.getpass, "getpass", return_value="llm-token") as key_prompt:
             output = self.generate(self.args(non_interactive=False))
-        self.assertEqual(prompt.call_count, 6)
+        self.assertEqual(prompt.call_count, 7)
         self.assertIn("Whisper URL", prompt.call_args_list[4].args[0])
         self.assertIn("LLM URL", prompt.call_args_list[5].args[0])
         key_prompt.assert_called_once_with("Ключ LLM (ввод скрыт): ")
@@ -253,9 +253,10 @@ class ConfigureTests(unittest.TestCase):
                 (root / "Cargo.toml").touch()
                 with patch.dict(os.environ, {"PTS_ASR_KEY": "asr-token", "PTS_LLM_KEY": "llm-token"}, clear=True):
                     self.generate(self.args(output=root, processing_ca=ca, **endpoint))
-                self.assertEqual((root / "processing-ca.pem").read_bytes(), ca.read_bytes())
+                stage = "asr" if "asr_url" in endpoint else "llm"
+                self.assertEqual((root / f"{stage}-ca.pem").read_bytes(), ca.read_bytes())
                 compose = json.loads((root / "compose.yaml").read_text())
-                self.assertIn("./processing-ca.pem:/config/processing-ca.pem:ro", compose["services"]["sync"]["volumes"])
+                self.assertIn(f"./{stage}-ca.pem:/config/{stage}-ca.pem:ro", compose["services"]["sync"]["volumes"])
         with self.assertRaisesRegex(ValueError, "только при подключённой обработке"):
             self.generate(self.args(processing_ca=ca))
         self.assertFalse((self.root / "runtime.env").exists())
@@ -268,10 +269,108 @@ class ConfigureTests(unittest.TestCase):
                                    asr_url="https://asr.example.com", llm_url="https://llm.example.com", processing_ca=ca))
         compose = json.loads((self.root / "compose.yaml").read_text())
         self.assertEqual(compose["services"]["caddy"]["ports"], ["0.0.0.0:443:443", "0.0.0.0:80:80"])
-        self.assertIn("./processing-ca.pem:/config/processing-ca.pem:ro", compose["services"]["sync"]["volumes"])
+        self.assertIn("./asr-ca.pem:/config/asr-ca.pem:ro", compose["services"]["sync"]["volumes"])
         self.assertNotIn("tls internal", (self.root / "Caddyfile").read_text())
         self.assertNotIn("default_sni", (self.root / "Caddyfile").read_text())
-        self.assertEqual((self.root / "processing-ca.pem").read_bytes(), ca.read_bytes())
+        self.assertEqual((self.root / "asr-ca.pem").read_bytes(), ca.read_bytes())
+        self.assertEqual((self.root / "llm-ca.pem").read_bytes(), ca.read_bytes())
+
+    def ca_file(self, name, index=0):
+        path = self.root / name
+        cert = ssl.create_default_context().get_ca_certs(binary_form=True)[index]
+        path.write_text(ssl.DER_cert_to_PEM_cert(cert))
+        return path
+
+    def test_separate_certificates_are_imported_and_mounted_independently(self):
+        asr = self.ca_file("whisper.crt")
+        llm = self.ca_file("llm.crt", 1)
+        with patch.dict(os.environ, {"PTS_ASR_KEY": "asr", "PTS_LLM_KEY": "llm"}, clear=True):
+            self.generate(self.args(asr_url="https://asr.example", llm_url="https://llm.example", asr_ca=asr, llm_ca=llm))
+        for stage, source in (("asr", asr), ("llm", llm)):
+            self.assertEqual((self.root / f"{stage}-ca.pem").read_bytes(), source.read_bytes())
+        env = (self.root / "runtime.env").read_text()
+        self.assertIn("PTS_ASR_CA_FILE=/config/asr-ca.pem\n", env)
+        self.assertIn("PTS_LLM_CA_FILE=/config/llm-ca.pem\n", env)
+        self.assertNotIn("PTS_PROCESSING_CA_FILE", env)
+        volumes = json.loads((self.root / "compose.yaml").read_text())["services"]["sync"]["volumes"]
+        self.assertEqual(volumes, ["sync-data:/data", "./asr-ca.pem:/config/asr-ca.pem:ro", "./llm-ca.pem:/config/llm-ca.pem:ro"])
+        self.assertFalse((self.root / "processing-ca.pem").exists())
+
+    def test_only_one_service_ca_does_not_change_other_service_trust(self):
+        asr = self.ca_file("whisper.crt")
+        with patch.dict(os.environ, {"PTS_ASR_KEY": "asr", "PTS_LLM_KEY": "llm"}, clear=True):
+            self.generate(self.args(asr_url="https://asr.example", llm_url="https://llm.example", asr_ca=asr))
+        self.assertIn("PTS_LLM_CA_FILE=\n", (self.root / "runtime.env").read_text())
+        self.assertFalse((self.root / "llm-ca.pem").exists())
+
+    def test_invalid_second_ca_leaves_existing_configuration_unchanged(self):
+        self.generate(self.args())
+        good = self.ca_file("good.crt")
+        bad = self.root / "bad.crt"
+        bad.write_text("invalid")
+        original = {p.name: p.read_bytes() for p in self.root.iterdir()}
+        with patch.dict(os.environ, {"PTS_ASR_KEY": "asr", "PTS_LLM_KEY": "llm"}, clear=True), patch("builtins.input", return_value="y"):
+            with self.assertRaisesRegex(ValueError, "CA LLM"):
+                self.generate(self.args(asr_url="https://asr.example", llm_url="https://llm.example", asr_ca=good, llm_ca=bad))
+        self.assertEqual({p.name: p.read_bytes() for p in self.root.iterdir()}, original)
+
+    def test_explicit_ca_and_empty_override_legacy_fallback(self):
+        shared = self.ca_file("shared.crt")
+        chosen = self.ca_file("chosen.crt", 1)
+        with patch.dict(os.environ, {"PTS_ASR_KEY": "asr", "PTS_LLM_KEY": "llm"}, clear=True):
+            self.generate(self.args(asr_url="https://asr.example", llm_url="https://llm.example", processing_ca=shared, asr_ca=chosen, llm_ca=""))
+        self.assertEqual((self.root / "asr-ca.pem").read_bytes(), chosen.read_bytes())
+        self.assertFalse((self.root / "llm-ca.pem").exists())
+        self.assertIn("PTS_LLM_CA_FILE=\n", (self.root / "runtime.env").read_text())
+
+    def test_ca_replacement_failure_rolls_back_configuration_and_both_cas(self):
+        first = self.ca_file("first.crt")
+        second = self.ca_file("second.crt", 1)
+        endpoint = dict(asr_url="https://asr.example", llm_url="https://llm.example")
+        with patch.dict(os.environ, {"PTS_ASR_KEY": "asr", "PTS_LLM_KEY": "llm"}, clear=True):
+            self.generate(self.args(**endpoint, asr_ca=first, llm_ca=first))
+            original = {p.name: p.read_bytes() for p in self.root.iterdir()}
+            replace = CONFIGURE.os.replace
+
+            def fail_second_ca(source, destination):
+                if Path(destination) == self.root / "llm-ca.pem" and Path(source).parent.name.startswith(".configure-"):
+                    raise OSError("simulated CA replacement failure")
+                return replace(source, destination)
+
+            with patch("builtins.input", return_value="y"), patch.object(CONFIGURE.os, "replace", side_effect=fail_second_ca):
+                with self.assertRaisesRegex(OSError, "simulated CA replacement failure"):
+                    self.generate(self.args(**endpoint, asr_ca=second, llm_ca=second))
+        self.assertEqual({p.name: p.read_bytes() for p in self.root.iterdir()}, original)
+
+    def test_interactive_generation_preserves_explicit_ca_and_empty_override(self):
+        chosen = self.ca_file("chosen.crt")
+        shared = self.ca_file("shared.crt", 1)
+        # Six answers configure the server and endpoint URLs; explicit CA flags
+        # must not trigger extra prompts or be replaced by an empty answer.
+        answers = ["", "", "", "", "https://asr.example", "https://llm.example"]
+        with patch("builtins.input", side_effect=answers) as prompt, patch.object(CONFIGURE.getpass, "getpass", return_value="token"):
+            self.generate(self.args(non_interactive=False, asr_ca=chosen, llm_ca="", processing_ca=shared))
+        self.assertEqual(prompt.call_count, 6)
+        self.assertEqual((self.root / "asr-ca.pem").read_bytes(), chosen.read_bytes())
+        self.assertFalse((self.root / "llm-ca.pem").exists())
+        self.assertIn("PTS_LLM_CA_FILE=\n", (self.root / "runtime.env").read_text())
+
+    def test_interactive_generation_preserves_legacy_cli_ca_fallback(self):
+        shared = self.ca_file("shared.crt")
+        answers = ["", "", "", "", "https://asr.example", "https://llm.example"]
+        with patch("builtins.input", side_effect=answers) as prompt, patch.object(CONFIGURE.getpass, "getpass", return_value="token"):
+            self.generate(self.args(non_interactive=False, processing_ca=shared))
+        self.assertEqual(prompt.call_count, 6)
+        self.assertEqual((self.root / "asr-ca.pem").read_bytes(), shared.read_bytes())
+        self.assertEqual((self.root / "llm-ca.pem").read_bytes(), shared.read_bytes())
+
+    def test_interactive_paths_are_imported_without_manual_container_copy(self):
+        asr = self.ca_file("whisper.crt")
+        answers = ["", "", "", "", "https://asr.example", "https://llm.example", str(asr), ""]
+        with patch("builtins.input", side_effect=answers), patch.object(CONFIGURE.getpass, "getpass", return_value="token"):
+            self.generate(self.args(non_interactive=False))
+        self.assertEqual((self.root / "asr-ca.pem").read_bytes(), asr.read_bytes())
+        self.assertFalse((self.root / "llm-ca.pem").exists())
 
 
 if __name__ == "__main__":

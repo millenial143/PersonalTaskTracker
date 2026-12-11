@@ -163,26 +163,6 @@ def generate(args: argparse.Namespace) -> None:
         args.project = deployed or "pts-sync"
         if deployed:
             print(f"Сохранено имя существующего Compose-проекта: {deployed} (его тома данных)")
-    names = ["compose.yaml", ".env", "runtime.env", "Caddyfile"]
-    if args.processing_ca:
-        names.append("processing-ca.pem")
-    existing = set()
-    for name in names:
-        path = directory / name
-        if path.is_symlink() or (path.exists() and not path.is_file()):
-            raise ValueError(f"{name} должен быть обычным файлом")
-        if path.exists():
-            existing.add(name)
-    if existing:
-        print("Внимание: будут перезаписаны файлы конфигурации: " + ", ".join(name for name in names if name in existing))
-        print("Прежние настройки подключения и ключи обработки будут заменены новыми значениями.")
-        try:
-            confirmed = input("Для перезаписи введите y: ").strip().lower() == "y"
-        except EOFError:
-            confirmed = False
-        if not confirmed:
-            print("Настройка отменена. Существующие файлы сохранены.")
-            return
     if not args.non_interactive:
         args.address = ask("Домен или IP сервера", args.address)
         args.bind = ask("IP интерфейса для входящих соединений", args.bind)
@@ -190,6 +170,13 @@ def generate(args: argparse.Namespace) -> None:
         args.tls = ask("Сертификат: internal (IP/локальная сеть) или public (публичный домен)", args.tls)
         args.asr_url = ask("Whisper URL, пусто — без распознавания", args.asr_url)
         args.llm_url = ask("LLM URL, пусто — без обработки текста", args.llm_url)
+    for stage, label in (("asr", "Whisper"), ("llm", "LLM")):
+        if not hasattr(args, f"{stage}_ca"):
+            setattr(args, f"{stage}_ca", None)
+        if (not args.non_interactive and getattr(args, f"{stage}_url").strip()
+                and getattr(args, f"{stage}_ca") is None and not getattr(args, "processing_ca", None)):
+            value = input(f"Публичный CA {label} на компьютере (пусто — системные CA; подключится автоматически): ").strip()
+            setattr(args, f"{stage}_ca", Path(value) if value else "")
     address = server_address(args.address)
     try:
         ipaddress.ip_address(args.bind)
@@ -228,33 +215,61 @@ def generate(args: argparse.Namespace) -> None:
         else:
             llm_key = getpass.getpass("Ключ LLM (ввод скрыт): ")
         llm_key = token(llm_key)
-    ca = None
-    if args.processing_ca:
-        if not (args.asr_url or args.llm_url):
-            raise ValueError("Дополнительный CA нужен только при подключённой обработке")
-        source = args.processing_ca
+    legacy_ca = getattr(args, "processing_ca", None)
+    if legacy_ca and not (args.asr_url or args.llm_url):
+        raise ValueError("Дополнительный CA нужен только при подключённой обработке")
+    certificates = {}
+    for stage, label in (("asr", "Whisper"), ("llm", "LLM")):
+        explicit = getattr(args, f"{stage}_ca")
+        source = explicit if explicit is not None else legacy_ca
+        if explicit and not getattr(args, f"{stage}_url"):
+            raise ValueError(f"CA {label} нужен только при подключённом сервисе")
+        if not source or not getattr(args, f"{stage}_url"):
+            continue
+        source = Path(source)
         details = source.lstat()
         if not stat.S_ISREG(details.st_mode) or details.st_size > 65536:
-            raise ValueError("CA должен быть обычным PEM-файлом не более 64 KiB")
+            raise ValueError(f"CA {label} должен быть обычным PEM-файлом не более 64 KiB")
         ca = source.read_bytes()
         if not ca or b"-----BEGIN CERTIFICATE-----" not in ca:
-            raise ValueError("Файл не содержит PEM-сертификат CA")
+            raise ValueError(f"Файл CA {label} не содержит PEM-сертификат")
         try:
             ssl.create_default_context(cadata=ca.decode("ascii"))
         except (UnicodeDecodeError, ssl.SSLError) as error:
-            raise ValueError("Некорректный PEM-сертификат CA обработки") from error
+            raise ValueError(f"Некорректный PEM-сертификат CA {label}") from error
+        certificates[stage] = ca
+    names = ["compose.yaml", ".env", "runtime.env", "Caddyfile"]
+    names.extend(f"{stage}-ca.pem" for stage in certificates)
+    existing = set()
+    for name in names:
+        path = directory / name
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError(f"{name} должен быть обычным файлом")
+        if path.exists():
+            existing.add(name)
+    if existing:
+        print("Внимание: будут перезаписаны файлы конфигурации: " + ", ".join(name for name in names if name in existing))
+        print("Прежние настройки подключения и ключи обработки будут заменены новыми значениями.")
+        try:
+            confirmed = input("Для перезаписи введите y: ").strip().lower() == "y"
+        except EOFError:
+            confirmed = False
+        if not confirmed:
+            print("Настройка отменена. Существующие файлы сохранены.")
+            return
     # format:raw preserves $, # and quotes in tokens. Nothing is interpolated.
     values = {"PTS_ASR_URL": args.asr_url, "PTS_ASR_KEY": asr_key,
               "PTS_LLM_URL": args.llm_url, "PTS_LLM_KEY": llm_key,
               "PTS_PROCESSING_ALLOW_HTTP": str(args.allow_processing_http).lower(),
-              "PTS_PROCESSING_CA_FILE": "/config/processing-ca.pem" if ca else ""}
+              "PTS_ASR_CA_FILE": "/config/asr-ca.pem" if "asr" in certificates else "",
+              "PTS_LLM_CA_FILE": "/config/llm-ca.pem" if "llm" in certificates else ""}
     env = "".join(f"{key}={value}\n" for key, value in values.items()).encode()
     sync = {"image": "pts-sync-server:local", "build": {"context": ".", "dockerfile": "Dockerfile"},
             "env_file": [{"path": "runtime.env", "format": "raw"}],
             "volumes": ["sync-data:/data"], "read_only": True, "tmpfs": ["/tmp:size=32m"],
             "cap_drop": ["ALL"], "security_opt": ["no-new-privileges:true"], "restart": "unless-stopped"}
-    if ca:
-        sync["volumes"].append("./processing-ca.pem:/config/processing-ca.pem:ro")
+    for stage in certificates:
+        sync["volumes"].append(f"./{stage}-ca.pem:/config/{stage}-ca.pem:ro")
     binding = f"[{args.bind}]" if ":" in args.bind else args.bind
     caddy = {"image": "caddy:2.10.2-alpine", "ports": [f"{binding}:{args.https_port}:443"],
              "volumes": ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddy-data:/data", "caddy-config:/config"],
@@ -276,8 +291,8 @@ def generate(args: argparse.Namespace) -> None:
                "volumes": {"sync-data": {}, "caddy-data": {}, "caddy-config": {}}}
     files = {"runtime.env": env, ".env": f"COMPOSE_PROJECT_NAME={args.project}\n".encode(),
              "compose.yaml": (json.dumps(compose, indent=2) + "\n").encode(), "Caddyfile": caddyfile.encode()}
-    if ca:
-        files["processing-ca.pem"] = ca
+    for stage, ca in certificates.items():
+        files[f"{stage}-ca.pem"] = ca
     publish_configuration(directory, files, existing)
     print(f"Созданы compose.yaml, .env, runtime.env и Caddyfile в {directory}")
     print("Запуск: docker compose up -d --build")
@@ -307,7 +322,10 @@ def main() -> None:
     parser.add_argument("--asr-url", default="", help="Базовый HTTPS URL Whisper, без /v1/transcribe")
     parser.add_argument("--llm-url", default="", help="Базовый HTTPS URL LLM, без /v1/process")
     parser.add_argument("--allow-processing-http", action="store_true", help="Разрешить HTTP обработки в доверенной сети")
-    parser.add_argument("--processing-ca", type=Path, help="Дополнительный публичный CA сервисов обработки")
+    ca_path = lambda value: Path(value) if value else ""
+    parser.add_argument("--asr-ca", type=ca_path, help="Публичный CA Whisper на компьютере: импорт и read-only подключение в контейнер автоматически; пустая строка — системные CA")
+    parser.add_argument("--llm-ca", type=ca_path, help="Публичный CA LLM на компьютере: импорт и read-only подключение в контейнер автоматически; пустая строка — системные CA")
+    parser.add_argument("--processing-ca", type=Path, help="Устаревший общий CA; импортируется отдельно для каждого подключённого сервиса, если его --asr-ca/--llm-ca не задан")
     generate(parser.parse_args())
 
 

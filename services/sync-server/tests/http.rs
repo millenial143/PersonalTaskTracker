@@ -284,7 +284,8 @@ async fn durable_stages_task_once_and_diary_conflict() {
         asr_key: "test".into(),
         llm_url: url,
         llm_key: "test".into(),
-        ca_pem: None,
+        asr_ca_pem: None,
+        llm_ca_pem: None,
     }))
     .await;
     let id = Uuid::new_v4();
@@ -411,7 +412,8 @@ async fn bounded_model_stream_and_long_transcript_are_safe() {
         asr_key: "test".into(),
         llm_url: url,
         llm_key: "test".into(),
-        ca_pem: None,
+        asr_ca_pem: None,
+        llm_ca_pem: None,
     }))
     .await;
     let id = Uuid::new_v4();
@@ -446,7 +448,8 @@ async fn bounded_model_stream_and_long_transcript_are_safe() {
         asr_key: "test".into(),
         llm_url: url,
         llm_key: "test".into(),
-        ca_pem: None,
+        asr_ca_pem: None,
+        llm_ca_pem: None,
     }))
     .await;
     let id = Uuid::new_v4();
@@ -574,7 +577,8 @@ async fn prolonged_model_outages_resume_each_stage_and_create_only_one_task() {
         asr_key: "test".into(),
         llm_url: url,
         llm_key: "test".into(),
-        ca_pem: None,
+        asr_ca_pem: None,
+        llm_ca_pem: None,
     }))
     .await;
     let id = Uuid::new_v4();
@@ -668,7 +672,8 @@ async fn optional_processing_asr_only_preserves_transcripts_and_resumes_after_re
         asr_key: "fixture-asr-key".into(),
         llm_url: String::new(),
         llm_key: String::new(),
-        ca_pem: None,
+        asr_ca_pem: None,
+        llm_ca_pem: None,
     }))
     .await;
     let ids = [Uuid::from_u128(1), Uuid::from_u128(2)];
@@ -708,7 +713,8 @@ async fn optional_processing_asr_only_preserves_transcripts_and_resumes_after_re
             asr_key: "fixture-asr-key".into(),
             llm_url: url,
             llm_key: "fixture-llm-key".into(),
-            ca_pem: None,
+            asr_ca_pem: None,
+            llm_ca_pem: None,
         }),
     )
     .unwrap();
@@ -758,7 +764,8 @@ async fn optional_processing_llm_only_skips_new_audio_and_processes_saved_transc
         asr_key: String::new(),
         llm_url: url,
         llm_key: "fixture-key".into(),
-        ca_pem: None,
+        asr_ca_pem: None,
+        llm_ca_pem: None,
     }))
     .await;
     let audio = Uuid::from_u128(1);

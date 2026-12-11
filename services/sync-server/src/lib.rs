@@ -84,7 +84,8 @@ pub struct Models {
     pub asr_key: String,
     pub llm_url: String,
     pub llm_key: String,
-    pub ca_pem: Option<Vec<u8>>,
+    pub asr_ca_pem: Option<Vec<u8>>,
+    pub llm_ca_pem: Option<Vec<u8>>,
 }
 impl Models {
     pub fn asr_enabled(&self) -> bool {

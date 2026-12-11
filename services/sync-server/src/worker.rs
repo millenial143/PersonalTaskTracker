@@ -413,28 +413,45 @@ async fn process(
     tx.commit()?;
     Ok(())
 }
-pub async fn run_once(state: Shared) -> Result<bool> {
-    let Some(models) = state.models.as_ref() else {
-        return Ok(false);
-    };
+fn model_client(pem: Option<&[u8]>) -> Result<reqwest::Client> {
     let mut builder = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(7200))
         .connect_timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none());
-    if let Some(pem) = &models.ca_pem {
-        builder = builder.add_root_certificate(
-            reqwest::Certificate::from_pem(pem)
-                .map_err(|_| Error::bad("Invalid processing CA certificate"))?,
-        );
+    if let Some(pem) = pem {
+        let certificates = reqwest::Certificate::from_pem_bundle(pem)
+            .map_err(|_| Error::bad("Invalid processing CA certificate"))?;
+        if certificates.is_empty() {
+            return Err(Error::bad("Invalid processing CA certificate"));
+        }
+        for certificate in certificates {
+            builder = builder.add_root_certificate(certificate);
+        }
     }
-    let client = builder
+    builder
         .build()
-        .map_err(|_| Error::bad("HTTP client unavailable"))?;
+        .map_err(|_| Error::bad("HTTP client unavailable"))
+}
+
+pub async fn run_once(state: Shared) -> Result<bool> {
+    let Some(models) = state.models.as_ref() else {
+        return Ok(false);
+    };
     let Some(job) = claim(&state, models.asr_enabled(), models.llm_enabled())? else {
         return Ok(false);
     };
-    if let Err(error) = process(&state, &client, models, &job).await {
+    // Build a client using only this job's service trust; never merge model roots.
+    let pem = if job.stage == "asr" {
+        models.asr_ca_pem.as_deref()
+    } else {
+        models.llm_ca_pem.as_deref()
+    };
+    let result = match model_client(pem) {
+        Ok(client) => process(&state, &client, models, &job).await,
+        Err(error) => Err(error),
+    };
+    if let Err(error) = result {
         failed(&state, &job, error)?
     }
     Ok(true)
@@ -455,6 +472,147 @@ pub async fn run(state: Shared) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn tls_clients_trust_only_their_own_service_ca() {
+        use std::{
+            net::TcpListener,
+            process::{Child, Command, Stdio},
+            time::Instant,
+        };
+        struct TlsServer {
+            child: Child,
+            ca: Vec<u8>,
+            url: String,
+            _dir: tempfile::TempDir,
+        }
+        impl Drop for TlsServer {
+            fn drop(&mut self) {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            }
+        }
+        fn server(name: &str) -> TlsServer {
+            let dir = tempfile::tempdir().unwrap();
+            let openssl = |args: &[&str]| {
+                let output = Command::new("openssl")
+                    .args(args)
+                    .current_dir(dir.path())
+                    .output()
+                    .unwrap();
+                assert!(output.status.success(), "openssl fixture setup failed");
+            };
+            openssl(&[
+                "req",
+                "-x509",
+                "-newkey",
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:prime256v1",
+                "-nodes",
+                "-keyout",
+                "ca.key",
+                "-out",
+                "ca.pem",
+                "-days",
+                "1",
+                "-subj",
+                &format!("/CN={name}"),
+                "-addext",
+                "basicConstraints=critical,CA:TRUE",
+                "-addext",
+                "keyUsage=critical,keyCertSign,cRLSign",
+            ]);
+            openssl(&[
+                "req",
+                "-new",
+                "-newkey",
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:prime256v1",
+                "-nodes",
+                "-keyout",
+                "leaf.key",
+                "-out",
+                "leaf.csr",
+                "-subj",
+                "/CN=127.0.0.1",
+            ]);
+            std::fs::write(dir.path().join("leaf.ext"), "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1\n").unwrap();
+            openssl(&[
+                "x509",
+                "-req",
+                "-in",
+                "leaf.csr",
+                "-CA",
+                "ca.pem",
+                "-CAkey",
+                "ca.key",
+                "-CAcreateserial",
+                "-out",
+                "leaf.pem",
+                "-days",
+                "1",
+                "-extfile",
+                "leaf.ext",
+            ]);
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            drop(listener);
+            let child = Command::new("openssl")
+                .args([
+                    "s_server",
+                    "-accept",
+                    &format!("127.0.0.1:{port}"),
+                    "-cert",
+                    "leaf.pem",
+                    "-key",
+                    "leaf.key",
+                    "-www",
+                    "-quiet",
+                ])
+                .current_dir(dir.path())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let ca = std::fs::read(dir.path().join("ca.pem")).unwrap();
+            TlsServer {
+                child,
+                ca,
+                url: format!("https://127.0.0.1:{port}/"),
+                _dir: dir,
+            }
+        }
+        let asr = server("synthetic-asr-ca");
+        let llm = server("synthetic-llm-ca");
+        for (own, other) in [(&asr, &llm), (&llm, &asr)] {
+            let client = model_client(Some(&own.ca)).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                match client.get(&own.url).send().await {
+                    Ok(response) => {
+                        assert_eq!(response.status(), 200);
+                        break;
+                    }
+                    Err(error) if error.is_connect() && Instant::now() < deadline => {
+                        tokio::time::sleep(Duration::from_millis(20)).await
+                    }
+                    Err(error) => panic!("own CA must succeed: {error}"),
+                }
+            }
+            assert!(
+                client.get(&other.url).send().await.is_err(),
+                "other service CA must be rejected"
+            );
+        }
+        // Bundle validation and request-time trust loading must agree for all roots.
+        let bundle = [asr.ca.as_slice(), llm.ca.as_slice()].concat();
+        let client = model_client(Some(&bundle)).unwrap();
+        assert_eq!(client.get(&asr.url).send().await.unwrap().status(), 200);
+        assert_eq!(client.get(&llm.url).send().await.unwrap().status(), 200);
+    }
 
     fn insert_job(state: &State, stage: &str) -> String {
         let id = uuid::Uuid::new_v4().to_string();

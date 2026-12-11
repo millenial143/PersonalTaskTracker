@@ -8,3 +8,6 @@
 /runtime.env
 /root-ca.crt
 *.pts-recording.json
+
+/asr-ca.pem
+/llm-ca.pem

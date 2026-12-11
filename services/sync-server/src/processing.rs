@@ -89,16 +89,13 @@ fn read_ca(value: &str) -> std::result::Result<Option<Vec<u8>>, ()> {
 }
 
 fn configuration(read: impl Fn(&str) -> Option<String>) -> Configuration {
-    let get = |name: &str| {
-        read(name)
-            .or_else(|| {
-                name.strip_prefix("PTS_")
-                    .and_then(|suffix| read(&format!("LTT_{suffix}")))
-            })
-            .unwrap_or_default()
-            .trim()
-            .to_owned()
+    let optional = |name: &str| {
+        read(name).or_else(|| {
+            name.strip_prefix("PTS_")
+                .and_then(|suffix| read(&format!("LTT_{suffix}")))
+        })
     };
+    let get = |name: &str| optional(name).unwrap_or_default().trim().to_owned();
     let mut warnings = Vec::new();
     let allow_http = match get("PTS_PROCESSING_ALLOW_HTTP").as_str() {
         "" | "false" => false,
@@ -110,24 +107,37 @@ fn configuration(read: impl Fn(&str) -> Option<String>) -> Configuration {
             };
         }
     };
-    let ca_pem = match read_ca(&get("PTS_PROCESSING_CA_FILE")) {
-        Ok(ca) => ca,
-        Err(()) => {
-            return Configuration {
-                models: None,
-                warnings: vec![warning("processing", "INVALID_CA")],
-            };
+    let mut stage = |stage, url, key, ca_name| {
+        let disabled = || (String::new(), String::new(), None);
+        let (url, key) = match endpoint(url, key, allow_http) {
+            Ok(pair) => pair,
+            Err(code) => {
+                warnings.push(warning(stage, code));
+                return disabled();
+            }
+        };
+        // Explicit empty per-service values select system roots and override legacy CA.
+        let ca_file = optional(ca_name).unwrap_or_else(|| get("PTS_PROCESSING_CA_FILE"));
+        match read_ca(ca_file.trim()) {
+            Ok(ca) => (url, key, ca),
+            Err(()) => {
+                warnings.push(warning(stage, "INVALID_CA"));
+                disabled()
+            }
         }
     };
-    let mut pair = |stage, url, key| match endpoint(url, key, allow_http) {
-        Ok(pair) => pair,
-        Err(code) => {
-            warnings.push(warning(stage, code));
-            (String::new(), String::new())
-        }
-    };
-    let (asr_url, asr_key) = pair("asr", get("PTS_ASR_URL"), get("PTS_ASR_KEY"));
-    let (llm_url, llm_key) = pair("llm", get("PTS_LLM_URL"), get("PTS_LLM_KEY"));
+    let (asr_url, asr_key, asr_ca_pem) = stage(
+        "asr",
+        get("PTS_ASR_URL"),
+        get("PTS_ASR_KEY"),
+        "PTS_ASR_CA_FILE",
+    );
+    let (llm_url, llm_key, llm_ca_pem) = stage(
+        "llm",
+        get("PTS_LLM_URL"),
+        get("PTS_LLM_KEY"),
+        "PTS_LLM_CA_FILE",
+    );
     let models = if asr_url.is_empty() && llm_url.is_empty() {
         None
     } else {
@@ -136,7 +146,8 @@ fn configuration(read: impl Fn(&str) -> Option<String>) -> Configuration {
             asr_key,
             llm_url,
             llm_key,
-            ca_pem,
+            asr_ca_pem,
+            llm_ca_pem,
         })
     };
     Configuration { models, warnings }
@@ -317,11 +328,71 @@ WwIgBg55VpPX4fXcz22s9kGZOWdpNucmfdKgmM+dMT5uV6Q=
                 let models = result.models.unwrap();
                 assert_eq!(models.asr_enabled(), asr_enabled);
                 assert_eq!(models.llm_enabled(), !asr_enabled);
-                assert_eq!(models.ca_pem.as_deref(), Some(contents.as_bytes()));
+                assert_eq!(
+                    if asr_enabled {
+                        &models.asr_ca_pem
+                    } else {
+                        &models.llm_ca_pem
+                    }
+                    .as_deref(),
+                    Some(contents.as_bytes())
+                );
                 assert_eq!(result.warnings.len(), 1);
                 assert_eq!(result.warnings[0]["code"], "NOT_CONFIGURED");
             }
         }
+    }
+
+    #[test]
+    fn service_ca_is_independent_and_explicit_empty_overrides_legacy() {
+        let dir = tempfile::tempdir().unwrap();
+        let asr = dir.path().join("asr.pem");
+        let llm = dir.path().join("llm.pem");
+        std::fs::write(&asr, TEST_CA).unwrap();
+        std::fs::write(&llm, TEST_CA_2).unwrap();
+        let mut values = vec![
+            ("PTS_ASR_URL", "https://asr.example"),
+            ("PTS_ASR_KEY", "asr-key"),
+            ("PTS_LLM_URL", "https://llm.example"),
+            ("PTS_LLM_KEY", "llm-key"),
+            ("PTS_ASR_CA_FILE", asr.to_str().unwrap()),
+            ("PTS_LLM_CA_FILE", llm.to_str().unwrap()),
+            ("PTS_PROCESSING_CA_FILE", "/nonexistent/legacy-secret.pem"),
+        ];
+        let separate = config(&values);
+        assert!(separate.warnings.is_empty());
+        let models = separate.models.unwrap();
+        assert_eq!(models.asr_ca_pem.as_deref(), Some(TEST_CA.as_bytes()));
+        assert_eq!(models.llm_ca_pem.as_deref(), Some(TEST_CA_2.as_bytes()));
+        values[4].1 = "/nonexistent/asr-secret.pem";
+        let broken = config(&values);
+        let models = broken.models.unwrap();
+        assert!(!models.asr_enabled());
+        assert!(models.llm_enabled());
+        assert_eq!(broken.warnings.len(), 1);
+        assert_eq!(broken.warnings[0]["stage"], "asr");
+        assert_eq!(broken.warnings[0]["code"], "INVALID_CA");
+        assert!(!broken.warnings[0].to_string().contains("secret"));
+        values[4].1 = "";
+        let system_roots = config(&values).models.unwrap();
+        assert!(system_roots.asr_enabled());
+        assert!(system_roots.asr_ca_pem.is_none());
+        // Missing stage ignores its stale CA setting and does not affect the other.
+        values[0].1 = "";
+        values[4].1 = "/nonexistent/asr-secret.pem";
+        let absent = config(&values);
+        assert!(absent.models.unwrap().llm_enabled());
+        assert_eq!(absent.warnings[0]["code"], "NOT_CONFIGURED");
+        // LTT aliases are accepted; a present PTS empty value still wins.
+        values[4].0 = "LTT_ASR_CA_FILE";
+        values[4].1 = asr.to_str().unwrap();
+        values[0].1 = "https://asr.example";
+        assert_eq!(
+            config(&values).models.unwrap().asr_ca_pem.as_deref(),
+            Some(TEST_CA.as_bytes())
+        );
+        values.push(("PTS_ASR_CA_FILE", ""));
+        assert!(config(&values).models.unwrap().asr_ca_pem.is_none());
     }
 
     #[test]
