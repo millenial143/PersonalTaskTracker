@@ -631,3 +631,173 @@ async fn prolonged_model_outages_resume_each_stage_and_create_only_one_task() {
     );
     model_server.abort();
 }
+
+#[tokio::test]
+async fn optional_processing_asr_only_preserves_transcripts_and_resumes_after_reopen() {
+    let asr_calls = Arc::new(AtomicUsize::new(0));
+    let llm_calls = Arc::new(AtomicUsize::new(0));
+    let asr_count = asr_calls.clone();
+    let llm_count = llm_calls.clone();
+    let router = Router::new()
+        .route(
+            "/v1/transcribe",
+            post(move || {
+                let calls = asr_count.clone();
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({"text":"Сохранённая расшифровка"}))
+                }
+            }),
+        )
+        .route(
+            "/v1/process",
+            post(move |Json(input): Json<Value>| {
+                let calls = llm_count.clone();
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    assert_eq!(input["text"], "Сохранённая расшифровка");
+                    Json(json!({"text":"Готовая задача"}))
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let model_server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let mut h = harness(Some(Models {
+        asr_url: url.clone(),
+        asr_key: "fixture-asr-key".into(),
+        llm_url: String::new(),
+        llm_key: String::new(),
+        ca_pem: None,
+    }))
+    .await;
+    let ids = [Uuid::from_u128(1), Uuid::from_u128(2)];
+    for id in ids {
+        assert_eq!(upload(&h, id, "task", b"fixture").await.status(), 201);
+        assert!(worker::run_once(h.state.clone()).await.unwrap());
+    }
+    // The oldest LLM-stage job must not prevent a newer ASR job from running.
+    assert_eq!(asr_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(llm_calls.load(Ordering::SeqCst), 0);
+    for _ in 0..3 {
+        assert!(!worker::run_once(h.state.clone()).await.unwrap());
+    }
+    for id in ids {
+        let db = h.state.lock().unwrap();
+        let record = store::recording(&db, &id.to_string()).unwrap().unwrap();
+        assert_eq!(record["state"], "transcribed");
+        assert_eq!(record["transcript"], "Сохранённая расшифровка");
+        assert!(record["error"].is_null());
+        let attempts: i64 = db
+            .query_row(
+                "SELECT attempts FROM recordings WHERE id=?1",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(attempts, 0);
+    }
+    let root = h.state.root.clone();
+    h.server.abort();
+    let _ = (&mut h.server).await;
+    // Opening the same persisted database with LLM enabled simulates a reconfigured restart.
+    h.state = State::open(
+        root,
+        Some(Models {
+            asr_url: url.clone(),
+            asr_key: "fixture-asr-key".into(),
+            llm_url: url,
+            llm_key: "fixture-llm-key".into(),
+            ca_pem: None,
+        }),
+    )
+    .unwrap();
+    for id in ids {
+        assert!(worker::run_once(h.state.clone()).await.unwrap());
+        let record = store::recording(&h.state.lock().unwrap(), &id.to_string())
+            .unwrap()
+            .unwrap();
+        assert_eq!(record["state"], "ready");
+    }
+    assert!(!worker::run_once(h.state.clone()).await.unwrap());
+    assert_eq!(asr_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(llm_calls.load(Ordering::SeqCst), 2);
+    let tasks: Vec<_> = store::records(&h.state.lock().unwrap())
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.kind == "task")
+        .collect();
+    assert_eq!(tasks.len(), 2);
+    for task in tasks {
+        assert_eq!(task.value["title"], "Готовая задача");
+        assert_eq!(task.value["description"], "Сохранённая расшифровка");
+    }
+    model_server.abort();
+}
+
+#[tokio::test]
+async fn optional_processing_llm_only_skips_new_audio_and_processes_saved_transcript() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let router = Router::new().route(
+        "/v1/process",
+        post(move |Json(input): Json<Value>| {
+            let count = count.clone();
+            async move {
+                count.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(input["text"], "Ранее сохранённый текст");
+                Json(json!({"text":"Восстановленная задача"}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let model_server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let h = harness(Some(Models {
+        asr_url: String::new(),
+        asr_key: String::new(),
+        llm_url: url,
+        llm_key: "fixture-key".into(),
+        ca_pem: None,
+    }))
+    .await;
+    let audio = Uuid::from_u128(1);
+    let transcribed = Uuid::from_u128(2);
+    assert_eq!(upload(&h, audio, "task", b"first").await.status(), 201);
+    assert_eq!(
+        upload(&h, transcribed, "task", b"second").await.status(),
+        201
+    );
+    h.state.lock().unwrap().execute("UPDATE recordings SET state='transcribed',stage='llm',transcript='Ранее сохранённый текст' WHERE id=?1", [transcribed.to_string()]).unwrap();
+    assert!(worker::run_once(h.state.clone()).await.unwrap());
+    assert!(!worker::run_once(h.state.clone()).await.unwrap());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let db = h.state.lock().unwrap();
+    assert_eq!(
+        store::recording(&db, &audio.to_string()).unwrap().unwrap()["state"],
+        "accepted"
+    );
+    assert_eq!(
+        store::recording(&db, &transcribed.to_string())
+            .unwrap()
+            .unwrap()["state"],
+        "ready"
+    );
+    let attempts: i64 = db
+        .query_row(
+            "SELECT attempts FROM recordings WHERE id=?1",
+            [audio.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(attempts, 0);
+    assert_eq!(
+        store::records(&db)
+            .unwrap()
+            .iter()
+            .filter(|r| r.kind == "task")
+            .count(),
+        1
+    );
+    model_server.abort();
+}

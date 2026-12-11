@@ -85,6 +85,15 @@ pub struct Models {
     pub llm_key: String,
     pub ca_pem: Option<Vec<u8>>,
 }
+impl Models {
+    pub fn asr_enabled(&self) -> bool {
+        !self.asr_url.is_empty() && !self.asr_key.is_empty()
+    }
+    pub fn llm_enabled(&self) -> bool {
+        !self.llm_url.is_empty() && !self.llm_key.is_empty()
+    }
+}
+
 pub struct State {
     pub root: PathBuf,
     pub db: Mutex<Connection>,

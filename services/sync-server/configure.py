@@ -188,11 +188,8 @@ def generate(args: argparse.Namespace) -> None:
         args.bind = ask("IP интерфейса для входящих соединений", args.bind)
         args.https_port = int(ask("HTTPS-порт", str(args.https_port)))
         args.tls = ask("Сертификат: internal (IP/локальная сеть) или public (публичный домен)", args.tls)
-        args.asr_url = ask("Whisper URL, пусто — без обработки", args.asr_url)
-        if args.asr_url:
-            args.llm_url = ask("LLM URL", args.llm_url)
-            if not args.llm_url:
-                raise ValueError("Для обработки нужен URL LLM")
+        args.asr_url = ask("Whisper URL, пусто — без распознавания", args.asr_url)
+        args.llm_url = ask("LLM URL, пусто — без обработки текста", args.llm_url)
     address = server_address(args.address)
     try:
         ipaddress.ip_address(args.bind)
@@ -214,21 +211,26 @@ def generate(args: argparse.Namespace) -> None:
                 raise ValueError("Для публичного сертификата нужен публичный домен")
         else:
             raise ValueError("В public-режиме укажите публичный домен; для IP используйте internal")
-    if bool(args.asr_url) != bool(args.llm_url):
-        raise ValueError("Укажите оба URL обработки либо оставьте оба пустыми")
+    args.asr_url = args.asr_url.strip()
+    args.llm_url = args.llm_url.strip()
     asr_key = llm_key = ""
     if args.asr_url:
         args.asr_url = origin(args.asr_url, args.allow_processing_http)
-        args.llm_url = origin(args.llm_url, args.allow_processing_http)
         if args.non_interactive:
-            asr_key, llm_key = processing_key("PTS_ASR_KEY"), processing_key("PTS_LLM_KEY")
+            asr_key = processing_key("PTS_ASR_KEY")
         else:
             asr_key = getpass.getpass("Ключ Whisper (ввод скрыт): ")
+        asr_key = token(asr_key)
+    if args.llm_url:
+        args.llm_url = origin(args.llm_url, args.allow_processing_http)
+        if args.non_interactive:
+            llm_key = processing_key("PTS_LLM_KEY")
+        else:
             llm_key = getpass.getpass("Ключ LLM (ввод скрыт): ")
-        asr_key, llm_key = token(asr_key), token(llm_key)
+        llm_key = token(llm_key)
     ca = None
     if args.processing_ca:
-        if not args.asr_url:
+        if not (args.asr_url or args.llm_url):
             raise ValueError("Дополнительный CA нужен только при подключённой обработке")
         source = args.processing_ca
         details = source.lstat()
@@ -282,10 +284,14 @@ def generate(args: argparse.Namespace) -> None:
     print(f"Адрес: https://{host}:{args.https_port}")
     if args.tls == "internal":
         print("Внутренний CA: экспортируйте публичный root.crt и добавьте его в настройки клиентов (см. README.md)")
-    if args.asr_url:
+    if args.asr_url and args.llm_url:
         print("Обработка подключена; контейнеры Whisper/LLM на этой машине не запускаются")
+    elif args.asr_url:
+        print("Предупреждение: LLM не подключена. Whisper сохраняет расшифровки; готовые задачи и файлы дневника ждут подключения LLM. Синхронизация работает.")
+    elif args.llm_url:
+        print("Предупреждение: Whisper не подключён. LLM обрабатывает ранее сохранённые расшифровки; новые аудиозаписи ждут подключения Whisper. Синхронизация работает.")
     else:
-        print("Режим только синхронизации: аудио сохраняется и ждёт подключения обработки")
+        print("Предупреждение: обработка выключена. Режим только синхронизации: аудио сохраняется и ждёт подключения Whisper/LLM.")
 
 
 def main() -> None:

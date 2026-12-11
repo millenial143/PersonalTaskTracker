@@ -157,7 +157,9 @@ class ConfigureTests(unittest.TestCase):
         with patch.dict(os.environ, {"PTS_ASR_KEY": key, "PTS_LLM_KEY": "second-token"}):
             output = self.generate(self.args(asr_url="https://asr.example.com/prefix", llm_url="https://llm.example.com"))
         self.assertNotIn(key, output)
+        self.assertNotIn("second-token", output)
         self.assertIn("PTS_ASR_KEY=" + key + "\n", (self.root / "runtime.env").read_text())
+        self.assertIn("PTS_LLM_KEY=second-token\n", (self.root / "runtime.env").read_text())
         compose = json.loads((self.root / "compose.yaml").read_text())
         self.assertEqual(compose["services"]["sync"]["env_file"], [{"path": "runtime.env", "format": "raw"}])
         self.assertNotIn(key, (self.root / ".env").read_text())
@@ -186,9 +188,7 @@ class ConfigureTests(unittest.TestCase):
         with patch.dict(os.environ, {"LTT_ASR_KEY": "old", "PTS_ASR_KEY": ""}, clear=True):
             self.assertEqual(CONFIGURE.processing_key("PTS_ASR_KEY"), "")
 
-    def test_partial_or_untrusted_processing_config_is_rejected(self):
-        with self.assertRaises(ValueError):
-            self.generate(self.args(asr_url="https://asr.example.com"))
+    def test_untrusted_processing_config_is_rejected(self):
         with self.assertRaises(ValueError):
             self.generate(self.args(asr_url="http://asr.example.com", llm_url="https://llm.example.com"))
         self.assertFalse((self.root / "runtime.env").exists())
@@ -196,6 +196,69 @@ class ConfigureTests(unittest.TestCase):
             CONFIGURE.origin("https://user:password@asr.example.com", False)
         with self.assertRaises(ValueError):
             CONFIGURE.server_address("example.com\nadmin off")
+
+    def test_whisper_only_requires_only_its_key_and_warns_about_waiting_llm(self):
+        with patch.dict(os.environ, {"PTS_ASR_KEY": "asr-token", "PTS_LLM_KEY": "invalid unused key"}, clear=True):
+            output = self.generate(self.args(asr_url="https://asr.example.com"))
+        env = (self.root / "runtime.env").read_text()
+        self.assertIn("PTS_ASR_URL=https://asr.example.com\n", env)
+        self.assertIn("PTS_ASR_KEY=asr-token\n", env)
+        self.assertIn("PTS_LLM_URL=\nPTS_LLM_KEY=\n", env)
+        self.assertIn("Предупреждение: LLM не подключена", output)
+        self.assertIn("расшифровки", output)
+        self.assertNotIn("asr-token", output)
+
+    def test_llm_only_requires_only_its_key_and_warns_about_waiting_asr(self):
+        with patch.dict(os.environ, {"PTS_LLM_KEY": "llm-token", "PTS_ASR_KEY": "invalid unused key"}, clear=True):
+            output = self.generate(self.args(llm_url="https://llm.example.com"))
+        env = (self.root / "runtime.env").read_text()
+        self.assertIn("PTS_ASR_URL=\nPTS_ASR_KEY=\n", env)
+        self.assertIn("PTS_LLM_URL=https://llm.example.com\nPTS_LLM_KEY=llm-token\n", env)
+        self.assertIn("Предупреждение: Whisper не подключён", output)
+        self.assertIn("ранее сохранённые расшифровки", output)
+        self.assertNotIn("llm-token", output)
+
+    def test_no_endpoints_ignore_unused_keys_and_warn_without_writing_them(self):
+        with patch.dict(os.environ, {"PTS_ASR_KEY": "invalid unused key", "PTS_LLM_KEY": "another invalid key"}, clear=True):
+            output = self.generate(self.args(asr_url="  ", llm_url="\t"))
+        self.assertIn("Предупреждение: обработка выключена", output)
+        env = (self.root / "runtime.env").read_text()
+        self.assertIn("PTS_ASR_URL=\nPTS_ASR_KEY=\nPTS_LLM_URL=\nPTS_LLM_KEY=\n", env)
+        self.assertNotIn("unused", env + output)
+
+    def test_partial_endpoint_still_requires_valid_key_before_writing(self):
+        for endpoint in (dict(asr_url="https://asr.example.com"), dict(llm_url="https://llm.example.com")):
+            with self.subTest(endpoint=endpoint), patch.dict(os.environ, {}, clear=True), self.assertRaises(ValueError):
+                self.generate(self.args(**endpoint))
+            self.assertFalse((self.root / "runtime.env").exists())
+
+    def test_interactive_llm_only_asks_both_urls_and_only_llm_key(self):
+        answers = ["", "", "", "", "", "https://llm.example.com"]
+        with patch("builtins.input", side_effect=answers) as prompt, patch.object(CONFIGURE.getpass, "getpass", return_value="llm-token") as key_prompt:
+            output = self.generate(self.args(non_interactive=False))
+        self.assertEqual(prompt.call_count, 6)
+        self.assertIn("Whisper URL", prompt.call_args_list[4].args[0])
+        self.assertIn("LLM URL", prompt.call_args_list[5].args[0])
+        key_prompt.assert_called_once_with("Ключ LLM (ввод скрыт): ")
+        self.assertIn("PTS_LLM_URL=https://llm.example.com\n", (self.root / "runtime.env").read_text())
+        self.assertIn("Whisper не подключён", output)
+
+    def test_custom_ca_is_available_with_either_endpoint_but_not_without_one(self):
+        ca = self.root / "public.crt"
+        ca.write_text(ssl.DER_cert_to_PEM_cert(ssl.create_default_context().get_ca_certs(binary_form=True)[0]))
+        for endpoint in (dict(asr_url="https://asr.example.com"), dict(llm_url="https://llm.example.com")):
+            with self.subTest(endpoint=endpoint), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                (root / "Dockerfile").touch()
+                (root / "Cargo.toml").touch()
+                with patch.dict(os.environ, {"PTS_ASR_KEY": "asr-token", "PTS_LLM_KEY": "llm-token"}, clear=True):
+                    self.generate(self.args(output=root, processing_ca=ca, **endpoint))
+                self.assertEqual((root / "processing-ca.pem").read_bytes(), ca.read_bytes())
+                compose = json.loads((root / "compose.yaml").read_text())
+                self.assertIn("./processing-ca.pem:/config/processing-ca.pem:ro", compose["services"]["sync"]["volumes"])
+        with self.assertRaisesRegex(ValueError, "только при подключённой обработке"):
+            self.generate(self.args(processing_ca=ca))
+        self.assertFalse((self.root / "runtime.env").exists())
 
     def test_public_tls_and_custom_ca(self):
         ca = self.root / "public.crt"

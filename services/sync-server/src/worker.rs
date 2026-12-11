@@ -12,10 +12,10 @@ struct Job {
     transcript: Option<String>,
     task_id: Option<String>,
 }
-fn claim(state: &State) -> Result<Option<Job>> {
+fn claim(state: &State, asr_enabled: bool, llm_enabled: bool) -> Result<Option<Job>> {
     let mut db = state.lock()?;
     let tx = db.transaction()?;
-    let job=tx.query_row("SELECT id,kind,project_id,created_at,stage,transcript,task_id FROM recordings WHERE state IN ('accepted','transcribed') AND next_attempt<=?1 ORDER BY created_at,id LIMIT 1",[chrono::Utc::now().timestamp()],|r|Ok(Job{id:r.get(0)?,kind:r.get(1)?,project:r.get(2)?,created:r.get(3)?,stage:r.get(4)?,transcript:r.get(5)?,task_id:r.get(6)?})).optional()?;
+    let job=tx.query_row("SELECT id,kind,project_id,created_at,stage,transcript,task_id FROM recordings WHERE state IN ('accepted','transcribed') AND next_attempt<=?1 AND ((stage='asr' AND ?2) OR (stage='llm' AND ?3)) ORDER BY created_at,id LIMIT 1",params![chrono::Utc::now().timestamp(), asr_enabled, llm_enabled],|r|Ok(Job{id:r.get(0)?,kind:r.get(1)?,project:r.get(2)?,created:r.get(3)?,stage:r.get(4)?,transcript:r.get(5)?,task_id:r.get(6)?})).optional()?;
     if let Some(j) = &job {
         tx.execute(
             "UPDATE recordings SET state=?1 WHERE id=?2",
@@ -286,7 +286,7 @@ pub async fn run_once(state: Shared) -> Result<bool> {
     let client = builder
         .build()
         .map_err(|_| Error::bad("HTTP client unavailable"))?;
-    let Some(job) = claim(&state)? else {
+    let Some(job) = claim(&state, models.asr_enabled(), models.llm_enabled())? else {
         return Ok(false);
     };
     if let Err(error) = process(&state, &client, models, &job).await {
@@ -321,13 +321,62 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_stages_stay_queued_and_do_not_block_enabled_stage_after_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = State::open(dir.path().into(), None).unwrap();
+        let asr = insert_job(&state, "asr");
+        let llm = insert_job(&state, "llm");
+        assert!(claim(&state, false, false).unwrap().is_none());
+        let before = store::recording(&state.lock().unwrap(), &asr)
+            .unwrap()
+            .unwrap();
+        let job = claim(&state, false, true).unwrap().unwrap();
+        assert_eq!(job.id, llm);
+        assert!(claim(&state, false, true).unwrap().is_none());
+        assert_eq!(
+            store::recording(&state.lock().unwrap(), &asr)
+                .unwrap()
+                .unwrap(),
+            before
+        );
+        let (attempts, next): (i64, i64) = state
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT attempts,next_attempt FROM recordings WHERE id=?1",
+                [&asr],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((attempts, next), (0, 0));
+        drop(state);
+        let state = State::open(dir.path().into(), None).unwrap();
+        let _lock = store::serve_lock(&state).unwrap();
+        assert_eq!(
+            store::recording(&state.lock().unwrap(), &llm)
+                .unwrap()
+                .unwrap()["state"],
+            "transcribed"
+        );
+        let job = claim(&state, true, false).unwrap().unwrap();
+        assert_eq!(job.id, asr);
+        assert!(claim(&state, true, false).unwrap().is_none());
+        assert_eq!(
+            store::recording(&state.lock().unwrap(), &llm)
+                .unwrap()
+                .unwrap()["transcript"],
+            "saved transcript"
+        );
+    }
+
+    #[test]
     fn retry_schedule_survives_many_failures_reopen_and_counter_saturation() {
         for stage in ["asr", "llm"] {
             let dir = tempfile::tempdir().unwrap();
             let mut state = State::open(dir.path().into(), None).unwrap();
             let id = insert_job(&state, stage);
             for (index, delay) in [5, 15, 60, 300, 900, 900, 900, 900].into_iter().enumerate() {
-                let job = claim(&state).unwrap().unwrap();
+                let job = claim(&state, true, true).unwrap().unwrap();
                 let before = chrono::Utc::now().timestamp();
                 failed(
                     &state,
@@ -362,11 +411,11 @@ mod tests {
                         None
                     }
                 );
-                assert!(claim(&state).unwrap().is_none());
+                assert!(claim(&state, true, true).unwrap().is_none());
                 drop(state);
                 state = State::open(dir.path().into(), None).unwrap();
                 let lock = store::serve_lock(&state).unwrap();
-                assert!(claim(&state).unwrap().is_none());
+                assert!(claim(&state, true, true).unwrap().is_none());
                 drop(lock);
                 state
                     .lock()
@@ -382,7 +431,7 @@ mod tests {
                     params![i64::MAX, id],
                 )
                 .unwrap();
-            let job = claim(&state).unwrap().unwrap();
+            let job = claim(&state, true, true).unwrap().unwrap();
             failed(
                 &state,
                 &job,
@@ -399,7 +448,7 @@ mod tests {
                     .unwrap(),
                 i64::MAX
             );
-            assert!(claim(&state).unwrap().is_none());
+            assert!(claim(&state, true, true).unwrap().is_none());
         }
     }
 
@@ -409,7 +458,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let state = State::open(dir.path().into(), None).unwrap();
             let id = insert_job(&state, stage);
-            let job = claim(&state).unwrap().unwrap();
+            let job = claim(&state, true, true).unwrap().unwrap();
             failed(&state, &job, Error::bad("invalid input")).unwrap();
             assert_eq!(
                 store::recording(&state.lock().unwrap(), &id)
@@ -420,7 +469,7 @@ mod tests {
             drop(state);
             let state = State::open(dir.path().into(), None).unwrap();
             let _lock = store::serve_lock(&state).unwrap();
-            assert!(claim(&state).unwrap().is_none());
+            assert!(claim(&state, true, true).unwrap().is_none());
             assert_eq!(
                 store::recording(&state.lock().unwrap(), &id)
                     .unwrap()
@@ -435,7 +484,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = State::open(dir.path().into(), None).unwrap();
         insert_job(&state, "llm");
-        let job = claim(&state).unwrap().unwrap();
+        let job = claim(&state, true, true).unwrap().unwrap();
         let error = Error::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "LLM_UNAVAILABLE",
