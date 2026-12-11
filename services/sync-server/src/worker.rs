@@ -32,37 +32,85 @@ fn claim(state: &State) -> Result<Option<Job>> {
     tx.commit()?;
     Ok(job)
 }
+fn attempt_failure_event(
+    job: &Job,
+    error: &Error,
+    retryable: bool,
+    scheduled: Option<(i64, i64, i64)>,
+) -> Value {
+    let mut event = json!({
+        "timestamp": now(),
+        "event": "processing_attempt_failed",
+        "recording_id": job.id,
+        "stage": job.stage,
+        "attempt": scheduled.map(|(attempt, _, _)| attempt),
+        "error_code": error.code,
+        "retryable": retryable,
+        "retry_scheduled": retryable && scheduled.is_some(),
+    });
+    if retryable && let Some((_, next, delay)) = scheduled {
+        event["next_attempt"] = json!(next);
+        event["delay_seconds"] = json!(delay);
+    }
+    event
+}
+fn worker_error_event(event: &str, error: &Error, job: Option<&Job>) -> Value {
+    let mut value = json!({"timestamp":now(),"event":event,"error_code":error.code});
+    if let Some(job) = job {
+        value["recording_id"] = json!(job.id);
+        value["stage"] = json!(job.stage);
+    }
+    value
+}
 fn failed(state: &State, job: &Job, error: Error) -> Result<()> {
-    let db = state.lock()?;
-    let attempts: u32 = db.query_row(
-        "SELECT attempts FROM recordings WHERE id=?1",
-        [&job.id],
-        |r| r.get(0),
-    )?;
-    let delays = [5, 15, 60, 300, 900];
     let retryable = error.status == StatusCode::SERVICE_UNAVAILABLE
         || error.status == StatusCode::TOO_MANY_REQUESTS;
-    let retry = retryable && (attempts as usize) < delays.len();
-    let next = chrono::Utc::now().timestamp() + if retry { delays[attempts as usize] } else { 0 };
-    let details = json!({"code":error.code,"message":error.message,"retryable":retryable});
-    db.execute(
-        "UPDATE recordings SET state=?1,attempts=attempts+1,next_attempt=?2,error=?3 WHERE id=?4",
-        params![
-            if retry {
-                if job.stage == "asr" {
-                    "accepted"
+    let saved = (|| -> Result<(i64, i64, i64)> {
+        let db = state.lock()?;
+        let attempts: i64 = db.query_row(
+            "SELECT attempts FROM recordings WHERE id=?1",
+            [&job.id],
+            |r| r.get(0),
+        )?;
+        // Model servers may be offline for hours. Cap the delay, not retries.
+        let delays = [5, 15, 60, 300, 900];
+        let delay = delays[attempts.clamp(0, (delays.len() - 1) as i64) as usize];
+        let next = chrono::Utc::now().timestamp() + if retryable { delay } else { 0 };
+        let attempt = attempts.saturating_add(1);
+        let details = json!({"code":error.code,"message":error.message,"retryable":retryable});
+        db.execute(
+            "UPDATE recordings SET state=?1,attempts=?5,next_attempt=?2,error=?3 WHERE id=?4",
+            params![
+                if retryable {
+                    if job.stage == "asr" {
+                        "accepted"
+                    } else {
+                        "transcribed"
+                    }
                 } else {
-                    "transcribed"
-                }
-            } else {
-                "failed"
-            },
-            next,
-            details.to_string(),
-            job.id
-        ],
-    )?;
-    Ok(())
+                    "failed"
+                },
+                next,
+                details.to_string(),
+                job.id,
+                attempt,
+            ],
+        )?;
+        Ok((attempt, next, delay))
+    })();
+    // Log even when the database could not save the failure/retry schedule.
+    // Never log error.message: it may originate from a future network adapter.
+    eprintln!(
+        "{}",
+        attempt_failure_event(job, &error, retryable, saved.as_ref().ok().copied())
+    );
+    if let Err(persist_error) = &saved {
+        eprintln!(
+            "{}",
+            worker_error_event("processing_retry_persist_failed", persist_error, Some(job))
+        );
+    }
+    saved.map(|_| ())
 }
 async fn model_response(response: reqwest::Response) -> Result<Value> {
     let status = response.status();
@@ -251,7 +299,182 @@ pub async fn run(state: Shared) {
         match run_once(state.clone()).await {
             Ok(true) => {}
             Ok(false) => tokio::time::sleep(Duration::from_secs(1)).await,
-            Err(_) => tokio::time::sleep(Duration::from_secs(5)).await,
+            Err(error) => {
+                eprintln!("{}", worker_error_event("worker_error", &error, None));
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn insert_job(state: &State, stage: &str) -> String {
+        let id = uuid::Uuid::new_v4().to_string();
+        state.lock().unwrap().execute(
+            "INSERT INTO recordings(id,kind,created_at,audio_sha256,audio_bytes,state,stage,transcript) VALUES(?1,'diary',?2,'hash',1,?3,?4,?5)",
+            params![id, now(), if stage == "asr" { "accepted" } else { "transcribed" }, stage, if stage == "llm" { Some("saved transcript") } else { None }],
+        ).unwrap();
+        id
+    }
+
+    #[test]
+    fn retry_schedule_survives_many_failures_reopen_and_counter_saturation() {
+        for stage in ["asr", "llm"] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = State::open(dir.path().into(), None).unwrap();
+            let id = insert_job(&state, stage);
+            for (index, delay) in [5, 15, 60, 300, 900, 900, 900, 900].into_iter().enumerate() {
+                let job = claim(&state).unwrap().unwrap();
+                let before = chrono::Utc::now().timestamp();
+                failed(
+                    &state,
+                    &job,
+                    Error::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "MODEL_UNAVAILABLE",
+                        "offline",
+                    ),
+                )
+                .unwrap();
+                let (saved_state, saved_stage, attempts, next, transcript): (String, String, i64, i64, Option<String>) = state.lock().unwrap().query_row(
+                    "SELECT state,stage,attempts,next_attempt,transcript FROM recordings WHERE id=?1", [&id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                ).unwrap();
+                assert_eq!(
+                    saved_state,
+                    if stage == "asr" {
+                        "accepted"
+                    } else {
+                        "transcribed"
+                    }
+                );
+                assert_eq!(saved_stage, stage);
+                assert_eq!(attempts, index as i64 + 1);
+                assert!((before + delay..=chrono::Utc::now().timestamp() + delay).contains(&next));
+                assert_eq!(
+                    transcript.as_deref(),
+                    if stage == "llm" {
+                        Some("saved transcript")
+                    } else {
+                        None
+                    }
+                );
+                assert!(claim(&state).unwrap().is_none());
+                drop(state);
+                state = State::open(dir.path().into(), None).unwrap();
+                let lock = store::serve_lock(&state).unwrap();
+                assert!(claim(&state).unwrap().is_none());
+                drop(lock);
+                state
+                    .lock()
+                    .unwrap()
+                    .execute("UPDATE recordings SET next_attempt=0 WHERE id=?1", [&id])
+                    .unwrap();
+            }
+            state
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE recordings SET attempts=?1 WHERE id=?2",
+                    params![i64::MAX, id],
+                )
+                .unwrap();
+            let job = claim(&state).unwrap().unwrap();
+            failed(
+                &state,
+                &job,
+                Error::new(StatusCode::TOO_MANY_REQUESTS, "BUSY", "busy"),
+            )
+            .unwrap();
+            assert_eq!(
+                state
+                    .lock()
+                    .unwrap()
+                    .query_row("SELECT attempts FROM recordings WHERE id=?1", [&id], |r| {
+                        r.get::<_, i64>(0)
+                    })
+                    .unwrap(),
+                i64::MAX
+            );
+            assert!(claim(&state).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn permanent_failures_remain_failed_after_restart() {
+        for stage in ["asr", "llm"] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = State::open(dir.path().into(), None).unwrap();
+            let id = insert_job(&state, stage);
+            let job = claim(&state).unwrap().unwrap();
+            failed(&state, &job, Error::bad("invalid input")).unwrap();
+            assert_eq!(
+                store::recording(&state.lock().unwrap(), &id)
+                    .unwrap()
+                    .unwrap()["state"],
+                "failed"
+            );
+            drop(state);
+            let state = State::open(dir.path().into(), None).unwrap();
+            let _lock = store::serve_lock(&state).unwrap();
+            assert!(claim(&state).unwrap().is_none());
+            assert_eq!(
+                store::recording(&state.lock().unwrap(), &id)
+                    .unwrap()
+                    .unwrap()["state"],
+                "failed"
+            );
+        }
+    }
+
+    #[test]
+    fn failure_logs_are_structured_and_exclude_sensitive_messages_and_payloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = State::open(dir.path().into(), None).unwrap();
+        insert_job(&state, "llm");
+        let job = claim(&state).unwrap().unwrap();
+        let error = Error::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "LLM_UNAVAILABLE",
+            "secret-key https://private.example raw transcript",
+        );
+        let event = attempt_failure_event(&job, &error, true, Some((8, 12345, 900)));
+        assert_eq!(event["event"], "processing_attempt_failed");
+        assert_eq!(event["recording_id"], job.id);
+        assert_eq!(event["stage"], "llm");
+        assert_eq!(event["attempt"], 8);
+        assert_eq!(event["retry_scheduled"], true);
+        assert_eq!(event["next_attempt"], 12345);
+        assert_eq!(event["delay_seconds"], 900);
+        chrono::DateTime::parse_from_rfc3339(event["timestamp"].as_str().unwrap()).unwrap();
+        for event in [
+            event,
+            attempt_failure_event(&job, &error, true, None),
+            attempt_failure_event(&job, &error, false, Some((1, 0, 5))),
+            worker_error_event("worker_error", &error, None),
+            worker_error_event("processing_retry_persist_failed", &error, Some(&job)),
+        ] {
+            let line = event.to_string();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), event);
+            for secret in [
+                "secret-key",
+                "private.example",
+                "raw transcript",
+                "saved transcript",
+            ] {
+                assert!(!line.contains(secret));
+            }
+        }
+        let not_saved = attempt_failure_event(&job, &error, true, None);
+        assert_eq!(not_saved["retry_scheduled"], false);
+        assert!(not_saved["attempt"].is_null());
+        assert!(not_saved.get("next_attempt").is_none());
+        let permanent = attempt_failure_event(&job, &Error::bad("invalid"), false, Some((1, 0, 5)));
+        assert_eq!(permanent["retryable"], false);
+        assert_eq!(permanent["retry_scheduled"], false);
+        assert!(permanent.get("next_attempt").is_none());
     }
 }

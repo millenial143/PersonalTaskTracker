@@ -516,3 +516,118 @@ async fn api_documentation_is_public_and_data_remains_protected() {
         "UNAUTHORIZED"
     );
 }
+
+#[tokio::test]
+async fn prolonged_model_outages_resume_each_stage_and_create_only_one_task() {
+    let asr_offline = Arc::new(AtomicUsize::new(1));
+    let llm_offline = Arc::new(AtomicUsize::new(1));
+    let asr_calls = Arc::new(AtomicUsize::new(0));
+    let llm_calls = Arc::new(AtomicUsize::new(0));
+    let asr_control = asr_offline.clone();
+    let llm_control = llm_offline.clone();
+    let asr_count = asr_calls.clone();
+    let llm_count = llm_calls.clone();
+    let router = Router::new()
+        .route(
+            "/v1/transcribe",
+            post(move || {
+                let offline = asr_control.clone();
+                let count = asr_count.clone();
+                async move {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    if offline.load(Ordering::SeqCst) != 0 {
+                        return (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            Json(json!({"error":"offline"})),
+                        );
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(json!({"text":"Сохранённая расшифровка"})),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/v1/process",
+            post(move |Json(input): Json<Value>| {
+                let offline = llm_control.clone();
+                let count = llm_count.clone();
+                async move {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    assert_eq!(input["text"], "Сохранённая расшифровка");
+                    if offline.load(Ordering::SeqCst) != 0 {
+                        return (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            Json(json!({"error":"offline"})),
+                        );
+                    }
+                    (StatusCode::OK, Json(json!({"text":"Название задачи"})))
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let model_server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let h = harness(Some(Models {
+        asr_url: url.clone(),
+        asr_key: "test".into(),
+        llm_url: url,
+        llm_key: "test".into(),
+        ca_pem: None,
+    }))
+    .await;
+    let id = Uuid::new_v4();
+    assert_eq!(upload(&h, id, "task", b"fixture").await.status(), 201);
+    for (stage, queued, calls) in [
+        ("asr", "accepted", &asr_calls),
+        ("llm", "transcribed", &llm_calls),
+    ] {
+        for attempt in 1..=7 {
+            assert!(worker::run_once(h.state.clone()).await.unwrap());
+            let recording = store::recording(&h.state.lock().unwrap(), &id.to_string())
+                .unwrap()
+                .unwrap();
+            assert_eq!(recording["state"], queued);
+            assert_eq!(calls.load(Ordering::SeqCst), attempt);
+            assert!(!worker::run_once(h.state.clone()).await.unwrap());
+            h.state
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE recordings SET next_attempt=0 WHERE id=?1",
+                    [id.to_string()],
+                )
+                .unwrap();
+        }
+        if stage == "asr" {
+            asr_offline.store(0, Ordering::SeqCst);
+            assert!(worker::run_once(h.state.clone()).await.unwrap());
+        }
+    }
+    llm_offline.store(0, Ordering::SeqCst);
+    assert!(worker::run_once(h.state.clone()).await.unwrap());
+    assert_eq!(asr_calls.load(Ordering::SeqCst), 8);
+    assert_eq!(llm_calls.load(Ordering::SeqCst), 8);
+    let recording = store::recording(&h.state.lock().unwrap(), &id.to_string())
+        .unwrap()
+        .unwrap();
+    assert_eq!(recording["state"], "ready");
+    assert_eq!(recording["transcript"], "Сохранённая расшифровка");
+    let records = store::records(&h.state.lock().unwrap()).unwrap();
+    let tasks: Vec<_> = records.iter().filter(|r| r.kind == "task").collect();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].value["title"], "Название задачи");
+    assert_eq!(tasks[0].value["description"], "Сохранённая расшифровка");
+    assert_eq!(upload(&h, id, "task", b"fixture").await.status(), 200);
+    assert!(!worker::run_once(h.state.clone()).await.unwrap());
+    assert_eq!(
+        store::records(&h.state.lock().unwrap())
+            .unwrap()
+            .iter()
+            .filter(|r| r.kind == "task")
+            .count(),
+        1
+    );
+    model_server.abort();
+}
