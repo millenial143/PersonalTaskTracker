@@ -21,6 +21,38 @@ docker run --rm --gpus all pytorch/pytorch:2.7.1-cuda12.6-cudnn9-runtime nvidia-
 
 Если CUDA недоступна контейнеру, сервис завершит запуск с ошибкой. Автоматического перехода на CPU нет.
 
+### EndeavourOS / Arch Linux: NVIDIA Container Toolkit
+
+Работающий `nvidia-smi` на хосте подтверждает драйвер, но ещё не доступ Docker к GPU. Ошибка `could not select device driver "nvidia" with capabilities: [[gpu]]` возникает до запуска Whisper, если NVIDIA runtime не установлен или не настроен для используемого Docker daemon. Если `nvidia-ctk --version` сообщает `command not found`, сначала установите Toolkit.
+
+Для EndeavourOS/Arch пакет есть в официальном репозитории Extra, AUR не нужен. Следующие команды предназначены для обычного системного Docker Engine, а не rootless Docker или Docker Desktop:
+
+```bash
+sudo pacman -Syu nvidia-container-toolkit
+sudo nvidia-ctk runtime configure --runtime=docker
+sudo systemctl restart docker
+```
+
+Первая команда выполняет полное обновление системы вместе с установкой пакета. Если обновились ядро или NVIDIA-драйвер, перезагрузите машину и снова проверьте `nvidia-smi`. `nvidia-ctk` дополняет конфигурацию `/etc/docker/daemon.json`; если файл уже содержит ваши настройки, сохраните его резервную копию перед изменением. Перезапуск Docker может прервать работу других контейнеров.
+
+Проверьте GPU в Docker (при отсутствии образа он будет скачан):
+
+```bash
+nvidia-ctk --version
+docker run --rm --gpus all ubuntu nvidia-smi
+```
+
+Если контейнер показывает RTX 3060, повторите из папки Whisper:
+
+```bash
+docker compose up -d
+docker compose logs -f whisper caddy
+```
+
+Пересобирать образ из-за установки runtime на хосте не нужно. Если ошибка сохраняется, проверьте `docker context show` и `docker info`: Toolkit должен быть настроен на машине и в daemon, к которым обращается текущий Docker-клиент. Для rootless Docker применяется отдельная процедура NVIDIA.
+
+Источники: [пакет Arch Extra](https://archlinux.org/packages/extra/x86_64/nvidia-container-toolkit/), [настройка Docker и rootless Docker у NVIDIA](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html#configuring-docker).
+
 ## Настройка и запуск
 
 В скопированной папке:
