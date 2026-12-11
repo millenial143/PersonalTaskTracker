@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import stat
 import subprocess
@@ -340,6 +341,65 @@ class Manager:
     def processes(self, data):
         return [p for item in Path("/proc").iterdir() if item.name.isdigit() and (p := self.process(item.name)) and p.data == data]
 
+    def mcp_processes(self, proc=Path("/proc")):
+        """Inventory only: never start/stop a bridge or read its credentials."""
+        result = []
+        for path in sorted(proc.iterdir()):
+            if not path.name.isdigit():
+                continue
+            try:
+                if path.stat().st_uid != os.getuid():
+                    continue
+                argv = [os.fsdecode(arg) for arg in (path / "cmdline").read_bytes().split(b"\0") if arg]
+                executable = os.readlink(path / "exe")
+                binary = executable.removesuffix(" (deleted)")
+                if not argv or Path(argv[0]).name not in BINARY_NAMES or Path(binary).name not in BINARY_NAMES:
+                    continue
+                args = argv[1:]
+                if args[:1] in (["--pts-cli"], ["--ltt-cli"]):
+                    args = args[1:]
+                if not args or args[0] != "mcp":
+                    continue
+                options = args[1:]
+                if len(options) % 2 or any(key not in {"--profile", "--data-dir"} for key in options[::2]):
+                    continue
+                options = dict(zip(options[::2], options[1::2]))
+                if "--profile" not in options:
+                    continue
+                app = next((os.fsdecode(item[len(b"APPIMAGE="):]) for item in (path / "environ").read_bytes().split(b"\0") if item.startswith(b"APPIMAGE=")), None)
+                from_image = app and Path(app).is_absolute() and Path(app).resolve().is_relative_to(self.root) and app.endswith(".AppImage") and "/.mount_" in binary
+                if not (Path(binary).is_relative_to(self.root) or from_image):
+                    continue
+                fields = (path / "stat").read_text().rsplit(")", 1)[1].split()
+                if fields[0] == "Z":
+                    continue
+                started = fields[19]
+                version = None
+                # Pin the running executable inode, not an AppImage alias that a build
+                # may already have repointed. --version exits before any service code.
+                try:
+                    fd = os.open(path / "exe", os.O_RDONLY)
+                except OSError:
+                    fd = None
+                if fd is not None:
+                    try:
+                        if os.readlink(f"/proc/self/fd/{fd}") != executable:
+                            continue
+                        try:
+                            response = subprocess.run([f"/proc/self/fd/{fd}", "--ltt-cli" if Path(binary).name.startswith("ltt") else "--pts-cli", "--version"], pass_fds=(fd,), capture_output=True, text=True, timeout=3, cwd=self.root)
+                            if response.returncode == 0 and re.fullmatch(r"(?:pts|ltt) [0-9]+\.[0-9]+\.[0-9]+(?:[-+][\w.-]+)?\n?", response.stdout):
+                                version = response.stdout.strip().split(" ", 1)[1]
+                        except (OSError, subprocess.SubprocessError):
+                            pass
+                    finally:
+                        os.close(fd)
+                if (path / "stat").read_text().rsplit(")", 1)[1].split()[19] != started or os.readlink(path / "exe") != executable:
+                    continue
+                result.append({"pid": int(path.name), "executable": executable, "appimage": app, "data_dir": options.get("--data-dir"), "version": version})
+            except (OSError, ValueError, IndexError):
+                continue  # Exited or inaccessible processes must not break status.
+        return result
+
     def terminate_gui(self, process):
         if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
             raise CommandError("Для безопасной остановки GUI нужны Linux pidfd и Python 3.9+")
@@ -458,15 +518,18 @@ class Manager:
                 raise CommandError("Служба ещё завершает работу; повторите позже")
         print(f"Окно и служба остановлены. Данные сохранены: {data}")
 
-    def status(self, data):
+    def status(self, data, mcp=False):
         image, info = self.service(data)
-        if not image:
+        if not image and not mcp:
             raise CommandError(f"Служба не отвечает: {info}")
         try:
             available_appimage = str(self.image())
         except CommandError:
             available_appimage = None
-        print(json.dumps({"available_appimage": available_appimage, **info}, ensure_ascii=False, indent=2))
+        report = {"available_appimage": available_appimage, **(info if image else {"service_error": info})}
+        if mcp:
+            report["mcp_processes"] = self.mcp_processes()
+        print(json.dumps(report, ensure_ascii=False, indent=2))
 
     def check(self, quick=False):
         commands = [[sys.executable, "scripts/test_manage.py"], ["npm", "run", "check"], ["cargo", "fmt", "--all", "--", "--check"], [sys.executable, "scripts/generate_contracts.py", "--check"]]
@@ -493,6 +556,8 @@ def main(argv=None):
             child.add_argument("--verbose", action="store_true", help="Подробный вывод сборки и упаковки Tauri")
         if action == "check":
             child.add_argument("--quick", action="store_true", help="Только тесты скриптов, TypeScript, форматирование и контракты")
+        if action == "status":
+            child.add_argument("--mcp", action="store_true", help="Также показать процессы MCP и версии их загруженных бинарников без перезапуска")
     args = parser.parse_args(argv)
     manager = Manager()
     try:
@@ -506,7 +571,7 @@ def main(argv=None):
         elif args.action == "dev":
             manager.dev()
         elif args.action == "status":
-            manager.status(manager.data_dir())
+            manager.status(manager.data_dir(), mcp=args.mcp)
         else:
             data = manager.data_dir()
             with manager.runtime_lock(data):

@@ -12,7 +12,7 @@ const timestamp = '2026-12-01T10:00:00Z';
 const personalId = 'c0d45116-cba7-4a46-903e-5a6bf80661f4';
 const projectId = '64f54ed3-43be-4c7e-afad-bf7cc3038925';
 function project(id: string, name: string): ProjectView { return { project_id: id, name, canonical_path: `/tmp/${name}`, availability: 'available', etag: 'project', diagnostics: [], project: { schema_version: 1, id, name, description: '', created_at: timestamp, updated_at: timestamp, archived_at: null, revision: 1 } }; }
-function task(title: string, owner = personalId): TaskView { return { task: { schema_version: 2, id: crypto.randomUUID(), project_id: owner, parent_task_id: null, title, description: '', status: 'doing', priority: 'none', planned_on: null, due: null, tags: [], checklist: [], file_links: [], source: null, created_at: timestamp, updated_at: timestamp, completed_at: null, deleted_at: null, revision: 1, extensions: {} }, etag: 'one', availability: 'available', committed: true, index_pending: false }; }
+function task(title: string, owner = personalId): TaskView { return { task: { schema_version: 2, id: crypto.randomUUID(), project_id: owner, parent_task_id: null, title, description: '', outcome: '', status: 'doing', priority: 'none', planned_on: null, due: null, tags: [], checklist: [], file_links: [], source: null, created_at: timestamp, updated_at: timestamp, completed_at: null, deleted_at: null, revision: 1, extensions: {} }, etag: 'one', availability: 'available', committed: true, index_pending: false }; }
 let projects: ProjectView[];
 let tasks: TaskView[];
 function dashboard(items = tasks, key = 'doing'): Dashboard { return { sections: items.length ? [{ key, tasks: structuredClone(items), count: items.length }] : [], total: items.length, partial: false, diagnostics: [], next_cursor: null }; }
@@ -55,7 +55,7 @@ describe('P04 common task overview', () => {
     expect(screen.getByRole('checkbox', { name: 'Отменённые' })).toBeChecked();
   });
   it('completes only the selected owner task and refreshes the overview; checkbox does not open a card', async () => {
-    const user = userEvent.setup(); mount(); const original = tasks[1];
+    tasks[1].task.outcome = 'Готово'; const user = userEvent.setup(); mount(); const original = tasks[1];
     await user.click(await screen.findByRole('checkbox', { name: 'Завершить: Работа проекта' }));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Работа проекта' })).not.toBeInTheDocument());
     expect(api.updateTask).toHaveBeenCalledWith(expect.objectContaining({ task: expect.objectContaining({ project_id: projectId, id: original.task.id }) }), true, expect.any(String));

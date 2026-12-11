@@ -1,4 +1,5 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
 import type { AccessCreate, AccessList, AccessRevoke, AccessUpdate, ApiError, ApplyInstructions, CreateTask, DatabaseInfo, Dashboard, DashboardQuery, InstructionsSettings, InstructionsStatus, ReorderTask, TaskOrderResult, TaskPatch, ProfileView, ProjectsListResult, ProjectView, TasksListResult, TaskView, UpdateInstructions } from '../../../packages/contracts';
 
 export type { ApiError, ProjectView, TaskView } from '../../../packages/contracts';
@@ -26,6 +27,28 @@ export function connectProject(path: string, requestId: string): Promise<Project
   return request('projects.connect', { path, request_id: requestId });
 }
 export function chooseProjectFolder(): Promise<string | null> { return invoke('choose_project_folder'); }
+export async function openProjectFolder(projectId: string): Promise<void> {
+  try { await invoke('open_project_folder', { projectId, expectedDatabase: databaseContext ?? null }); }
+  catch (error) { throw normalizeError(error); }
+}
+export type ProjectDropEvent = { type: 'leave' } | { type: 'enter' | 'over' | 'drop'; x: number; y: number; paths?: string[] };
+/** Native paths only; DOM File objects never supply trusted local paths. */
+export async function listenProjectDrop(handler: (event: ProjectDropEvent) => void, onError: (error: unknown) => void): Promise<() => void> {
+  if (!isDesktop) return () => {};
+  let active = true;
+  let queue = Promise.resolve();
+  const stop = await getCurrentWebview().onDragDropEvent(({ payload }) => {
+    queue = queue.then(async () => {
+      if (!active) return;
+      if (payload.type === 'leave') { handler({ type: 'leave' }); return; }
+      // Linux/GTK in the pinned Wry 0.57.4 passes widget logical coordinates
+      // unchanged through Tauri, despite its PhysicalPosition type. Dividing by
+      // GDK scale here would misplace the drop target on HiDPI displays.
+      handler({ type: payload.type, x: payload.position.x, y: payload.position.y, ...('paths' in payload ? { paths: payload.paths } : {}) });
+    }).catch(error => { if (active) onError(error); });
+  });
+  return () => { active = false; stop(); };
+}
 export function getDatabase(): Promise<DatabaseInfo> { return request('database.get', {}, false); }
 export async function syncRequest<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
   if (!databaseContext) throw normalizeError(new Error('База ещё не открыта'));
@@ -50,6 +73,9 @@ export function getTask(projectId: string, taskId: string): Promise<TaskView> {
 }
 export function patchTask(view: TaskView, patch: TaskPatch, requestId: string): Promise<TaskView> {
   return request('tasks.update', { project_id: view.task.project_id, task_id: view.task.id, expected_etag: view.etag, patch, request_id: requestId });
+}
+export function deleteTask(view: TaskView, requestId: string): Promise<TaskView> {
+  return request('tasks.delete', { project_id: view.task.project_id, task_id: view.task.id, expected_etag: view.etag, request_id: requestId });
 }
 export function reorderTask(params: ReorderTask): Promise<TaskOrderResult> {
   return request('tasks.reorder', params);

@@ -13,7 +13,7 @@ const a = db('a'); const b = db('b');
 const stamp = '2026-12-01T10:00:00Z';
 const personalId = 'c0d45116-cba7-4a46-903e-5a6bf80661f4';
 const project: ProjectView = { project_id: personalId, name: 'Личное', canonical_path: '/tmp/personal', availability: 'available', etag: 'project', diagnostics: [], project: { schema_version: 1, id: personalId, name: 'Личное', description: '', created_at: stamp, updated_at: stamp, archived_at: null, revision: 1 } };
-function task(title: string): TaskView { return { task: { schema_version: 2, id: '18a3408b-1e4b-4828-af8a-d3a6e8cd3f30', project_id: personalId, parent_task_id: null, title, description: '', status: 'doing', priority: 'none', planned_on: null, due: null, tags: [], checklist: [], file_links: [], source: null, created_at: stamp, updated_at: stamp, completed_at: null, deleted_at: null, revision: 1, extensions: {} }, etag: 'task', availability: 'available', committed: true, index_pending: false }; }
+function task(title: string): TaskView { return { task: { schema_version: 2, id: '18a3408b-1e4b-4828-af8a-d3a6e8cd3f30', project_id: personalId, parent_task_id: null, title, description: '', outcome: '', status: 'doing', priority: 'none', planned_on: null, due: null, tags: [], checklist: [], file_links: [], source: null, created_at: stamp, updated_at: stamp, completed_at: null, deleted_at: null, revision: 1, extensions: {} }, etag: 'task', availability: 'available', committed: true, index_pending: false }; }
 let active: DatabaseInfo; let stored: TaskView;
 function mountWorkspace() {
   const client = createQueryClient();

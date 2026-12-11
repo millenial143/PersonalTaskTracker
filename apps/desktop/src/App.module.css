@@ -201,3 +201,8 @@
 .instructionsText { min-height: 210px; resize: vertical; font-size: 13px; line-height: 1.6; margin-bottom: 14px; }
 .projectInstructions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin: 12px 0 24px; color: var(--muted); font-size: 12px; }
 .projectInstructions button { display: inline-flex; align-items: center; gap: 6px; }
+.projectDropActive { outline: 2px solid var(--focus); outline-offset: 3px; background: var(--soft); }
+.projectContextMenu { position: fixed; z-index: 80; width: 280px; padding: 5px; background: var(--surface); border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 8px 28px #0002; }
+.projectContextMenu button { display: block; width: 100%; padding: 10px 12px; border: 0; border-radius: 5px; background: transparent; color: inherit; text-align: left; font: inherit; cursor: pointer; }
+.projectContextMenu button:hover:not(:disabled), .projectContextMenu button:focus-visible { background: var(--soft); outline: none; }
+.projectContextMenu button:disabled { opacity: .5; cursor: default; }

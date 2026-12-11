@@ -121,7 +121,12 @@ fn parent_validation_reparent_detach_and_non_cascading_lifecycle() {
         .unwrap();
     let cross = store.request("tasks.create", json!({"request_id":Uuid::new_v4(),"project_id":other["project_id"],"title":"Cross project","parent_task_id":parent["task"]["id"]})).unwrap_err();
     assert_eq!(json!(cross.code), "VALIDATION_ERROR");
-    let done = update(&store, &parent, json!({"status":"done"})).unwrap();
+    let done = update(
+        &store,
+        &parent,
+        json!({"status":"done","outcome":"Проверено"}),
+    )
+    .unwrap();
     assert_eq!(get(&store, &child)["task"]["status"], "todo");
     let deleted = mutate(&store, &done, "tasks.delete");
     assert!(store.request("tasks.create", json!({"request_id":Uuid::new_v4(),"project_id":project,"title":"Deleted parent","parent_task_id":parent["task"]["id"]})).is_err());

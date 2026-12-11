@@ -210,7 +210,7 @@ fn tracker_complete_etag_idempotency_and_restart_through_real_service() {
     assert_eq!(created["task"]["title"], "Реальная задача");
     assert!(project.join(".pts-project.json").exists());
     assert!(!project.join(".tasks/tasks").exists());
-    let update = json!({"request_id":"12345678-1234-4234-8234-123456789003","project_id":id,"task_id":created["task"]["id"],"expected_etag":created["etag"],"patch":{"status":"done"}});
+    let update = json!({"request_id":"12345678-1234-4234-8234-123456789003","project_id":id,"task_id":created["task"]["id"],"expected_etag":created["etag"],"patch":{"status":"done","outcome":"Проверено"}});
     let done = tracker_request(&data, "tasks.update", update.clone()).unwrap();
     assert_eq!(done["task"]["revision"], 2);
     assert!(done["task"]["completed_at"].is_string());

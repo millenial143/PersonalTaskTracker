@@ -697,6 +697,48 @@ fn rpc_typed(paths: &Paths, method: &str, params: Value) -> Result<Value, ApiErr
         token(paths, false).map_err(|e| ApiError::new(ErrorCode::StorageUnavailable, e))?;
     rpc_with_credential(paths, method, params, &secret, None)
 }
+
+enum RpcFailure {
+    Transport(String),
+    IncompatibleSession,
+}
+
+impl From<String> for RpcFailure {
+    fn from(message: String) -> Self {
+        Self::Transport(message)
+    }
+}
+
+impl RpcFailure {
+    fn into_api(self, profile: bool) -> ApiError {
+        match self {
+            Self::IncompatibleSession => ApiError::new(
+                ErrorCode::IntegrationUnavailable,
+                "Версия локальной службы или папка данных не совпадает с клиентом. Перезапустите приложение и подключение MCP, используя одну сборку и папку данных.",
+            ),
+            Self::Transport(message) if message == "ACCESS_DENIED" => access::denied(),
+            Self::Transport(message) => ApiError::new(
+                ErrorCode::StorageUnavailable,
+                if profile {
+                    "Локальная служба недоступна".into()
+                } else {
+                    message
+                },
+            ),
+        }
+    }
+}
+
+fn validate_session(opened: &Value, data: &Path) -> Result<(), RpcFailure> {
+    if opened["api_version"] != API_VERSION
+        || opened["service_version"] != SERVICE_VERSION
+        || opened["data_dir"].as_str() != data.to_str()
+    {
+        return Err(RpcFailure::IncompatibleSession);
+    }
+    Ok(())
+}
+
 fn rpc_with_credential(
     paths: &Paths,
     method: &str,
@@ -704,25 +746,11 @@ fn rpc_with_credential(
     secret: &str,
     profile_id: Option<&str>,
 ) -> Result<Value, ApiError> {
-    let transport = |e: String| {
-        if e == "ACCESS_DENIED" {
-            access::denied()
-        } else {
-            ApiError::new(
-                ErrorCode::StorageUnavailable,
-                if profile_id.is_some() {
-                    "Локальная служба недоступна".into()
-                } else {
-                    e
-                },
-            )
-        }
-    };
-    (|| -> Result<Value, String> {
+    (|| -> Result<Value, RpcFailure> {
         let mut stream =
             UnixStream::connect(&paths.socket).map_err(|e| format!("Служба недоступна: {e}"))?;
         if peer_uid(&stream)? != uid() {
-            return Err("ACCESS_DENIED".into());
+            return Err(RpcFailure::Transport("ACCESS_DENIED".into()));
         }
         stream.set_read_timeout(Some(IO_TIMEOUT)).map_err(display)?;
         stream
@@ -734,19 +762,14 @@ fn rpc_with_credential(
             &json!({"jsonrpc":"2.0","id":1,"method":"session.open","params":{"credential":secret,"profile_id":profile_id}}),
         )?;
         let opened = response_result(read_message(&mut reader)?, 1)?;
-        if opened["api_version"] != API_VERSION
-            || opened["service_version"] != SERVICE_VERSION
-            || opened["data_dir"].as_str() != paths.data.to_str()
-        {
-            return Err("Несовместимая служба или папка данных".into());
-        }
+        validate_session(&opened, &paths.data)?;
         send_message(
             &mut stream,
             &json!({"jsonrpc":"2.0","id":2,"method":method,"params":params}),
         )?;
-        read_message(&mut reader)
+        read_message(&mut reader).map_err(Into::into)
     })()
-    .map_err(transport)
+    .map_err(|error| error.into_api(profile_id.is_some()))
     .and_then(|response| {
         if response["jsonrpc"] != "2.0" || response["id"] != 2 {
             return Err(ApiError::new(
@@ -877,6 +900,42 @@ fn display(error: impl std::fmt::Display) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_compatibility_errors_are_typed_and_private() {
+        let data = Path::new("/private/local-data");
+        let valid =
+            json!({"api_version":API_VERSION,"service_version":SERVICE_VERSION,"data_dir":data});
+        assert!(validate_session(&valid, data).is_ok());
+        for field in ["api_version", "service_version", "data_dir"] {
+            for value in [Value::Null, json!("private-incompatible-value")] {
+                let mut opened = valid.clone();
+                opened[field] = value;
+                let error = validate_session(&opened, data)
+                    .err()
+                    .unwrap()
+                    .into_api(true);
+                assert!(matches!(error.code, ErrorCode::IntegrationUnavailable));
+                assert!(!error.retryable);
+                assert!(error.message.contains("Перезапустите"));
+                assert!(!error.message.contains("private"));
+            }
+        }
+    }
+
+    #[test]
+    fn transport_errors_keep_profile_privacy_and_auth_denial() {
+        let error =
+            RpcFailure::from("socket /private/token: permission denied".to_owned()).into_api(true);
+        assert!(matches!(error.code, ErrorCode::StorageUnavailable));
+        assert!(error.retryable);
+        assert_eq!(error.message, "Локальная служба недоступна");
+        let owner = RpcFailure::from("owner diagnostic".to_owned()).into_api(false);
+        assert_eq!(owner.message, "owner diagnostic");
+        let denied = RpcFailure::from("ACCESS_DENIED".to_owned()).into_api(true);
+        assert!(matches!(denied.code, ErrorCode::AccessDenied));
+        assert!(!denied.retryable);
+    }
 
     fn private_tempdir() -> tempfile::TempDir {
         let directory = tempfile::tempdir().unwrap();

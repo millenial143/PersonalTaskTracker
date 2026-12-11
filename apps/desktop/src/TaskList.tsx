@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
-import { GripVertical } from 'lucide-react';
+import { GripVertical, Trash2 } from 'lucide-react';
 import type { TaskView } from './bridge';
 import styles from './App.module.css';
 import { UserTaskBadge } from './userTask';
 import { taskCategory } from './taskActivity';
+import { DeleteTaskDialog } from './DeleteTaskDialog';
+import controls from './TaskControls.module.css';
 
 export type Placement = 'before' | 'after';
 export const isCompleted = (view: TaskView) => ['done', 'canceled'].includes(view.task.status);
@@ -27,15 +29,17 @@ export function projectTaskPositions(views: TaskView[], complete = true) {
   return new Map([...roots.filter(view => taskCategory(view.task) === 'active'), ...(complete ? [...roots.filter(view => taskCategory(view.task) === 'inactive'), ...completedNewestFirst(roots.filter(isCompleted))] : [])].map((view, index) => [view.task.id, index + 1]));
 }
 
-export function TaskList({ views, startNumber, label, disabled, openingDisabled, orderEtag, onToggle, onOpen, onMove }: {
+export function TaskList({ views, startNumber, label, disabled, openingDisabled, orderEtag, onToggle, onOpen, onMove, onBusyChange }: {
   views: TaskView[]; startNumber: number; label: string; disabled: boolean; openingDisabled: boolean; orderEtag: string | null;
   onToggle: (view: TaskView) => void; onOpen: (view: TaskView) => void;
   onMove: (view: TaskView, target: TaskView, placement: Placement, orderEtag: string) => void;
+  onBusyChange?: (busy: boolean) => void;
 }) {
   const drag = useRef<{ view: TaskView; orderEtag: string } | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   const [hint, setHint] = useState<{ id: string; placement: Placement } | null>(null);
   const suppressOpenUntil = useRef(0);
+  const [deleting, setDeleting] = useState<TaskView | null>(null);
   const movable = !disabled && Boolean(orderEtag);
   function clearDrag() {
     if (drag.current) suppressOpenUntil.current = Date.now() + 300;
@@ -60,7 +64,7 @@ export function TaskList({ views, startNumber, label, disabled, openingDisabled,
     const source = drag.current?.view;
     return movable && target.availability === 'available' && !target.task.deleted_at && source && source.task.id !== target.task.id && source.task.project_id === target.task.project_id && taskCategory(source.task) === taskCategory(target.task);
   }
-  return <ul className={styles.tasks} aria-label={label}>{views.map((view, index) => {
+  return <><ul className={styles.tasks} aria-label={label}>{views.map((view, index) => {
     const done = isCompleted(view);
     const writable = movable && view.availability === 'available' && !view.task.deleted_at;
     return <li key={view.task.id} data-task-id={view.task.id} className={`${styles.taskRow} ${styles.clickableTaskRow} ${done ? styles.taskDone : ''} ${dragId === view.task.id ? styles.taskDragging : ''} ${hint?.id === view.task.id ? (hint.placement === 'before' ? styles.dropBefore : styles.dropAfter) : ''}`}
@@ -102,6 +106,7 @@ export function TaskList({ views, startNumber, label, disabled, openingDisabled,
       {view.task.status === 'doing' && <span className={styles.status}>В работе</span>}
       {view.task.status === 'waiting' && <span className={styles.status}>Ожидание</span>}
       {view.task.status === 'canceled' && <span className={styles.status}>Отменено</span>}
+      <button type="button" className={`${controls.deleteButton} ${controls.rowDelete}`} aria-label={`Удалить задачу: ${view.task.title}`} title="Удалить задачу" disabled={disabled || view.availability !== 'available' || Boolean(view.task.deleted_at)} onClick={event => { event.stopPropagation(); clearDrag(); setDeleting(view); }}><Trash2 size={17} aria-hidden="true" /></button>
     </li>;
-  })}</ul>;
+  })}</ul>{deleting && <DeleteTaskDialog view={deleting} onBusyChange={onBusyChange} onCancel={() => setDeleting(null)} onDeleted={() => setDeleting(null)} />}</>;
 }

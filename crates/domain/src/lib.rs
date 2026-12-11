@@ -267,6 +267,9 @@ pub struct Task {
     pub parent_task_id: Option<Uuid>,
     pub title: String,
     pub description: String,
+    /// Plain-text result of completed work; absent in historical v2 records.
+    #[serde(default)]
+    pub outcome: String,
     pub status: TaskStatus,
     pub priority: Priority,
     pub planned_on: Option<String>,
@@ -418,6 +421,8 @@ pub struct CreateTask {
     #[serde(default)]
     pub description: String,
     #[serde(default)]
+    pub outcome: String,
+    #[serde(default)]
     pub priority: Priority,
     pub planned_on: Option<String>,
     pub due: Option<Due>,
@@ -446,6 +451,8 @@ pub struct TaskPatch {
     pub status: Option<TaskStatus>,
     #[serde(default, deserialize_with = "nonnull")]
     pub description: Option<String>,
+    #[serde(default, deserialize_with = "nonnull")]
+    pub outcome: Option<String>,
     #[serde(default, deserialize_with = "nonnull")]
     pub priority: Option<Priority>,
     #[serde(
@@ -614,6 +621,7 @@ impl Task {
             parent_task_id: input.parent_task_id,
             title: input.title.trim().into(),
             description: input.description,
+            outcome: input.outcome,
             status: TaskStatus::Todo,
             priority: input.priority,
             planned_on: input.planned_on,
@@ -648,6 +656,9 @@ impl Task {
         text(&self.title, 1, 300, "title")?;
         if self.title.trim() != self.title || self.description.len() > 65536 || self.revision == 0 {
             return Err(ApiError::field("task", "Некорректная задача"));
+        }
+        if self.outcome.len() > 65536 {
+            return Err(ApiError::field("outcome", "Итог превышает 64 KiB"));
         }
         if self.id.get_version_num() != 4
             && !(self.id.get_version_num() == 5 && self.source.is_some())
@@ -782,6 +793,19 @@ impl Task {
         Ok(())
     }
     pub fn apply(&mut self, patch: TaskPatch) -> Result<()> {
+        // Historical completed tasks may lack an outcome. Require one for new
+        // completion, and never erase an existing completed result accidentally.
+        let next_status = patch.status.as_ref().unwrap_or(&self.status);
+        let next_outcome = patch.outcome.as_deref().unwrap_or(&self.outcome);
+        if *next_status == TaskStatus::Done
+            && (self.status != TaskStatus::Done || !self.outcome.trim().is_empty())
+            && next_outcome.trim().is_empty()
+        {
+            return Err(ApiError::field(
+                "outcome",
+                "Заполните итог перед завершением задачи",
+            ));
+        }
         let changed = serde_json::to_value(&patch)
             .unwrap()
             .as_object()
@@ -800,6 +824,9 @@ impl Task {
         }
         if let Some(description) = patch.description {
             self.description = description;
+        }
+        if let Some(outcome) = patch.outcome {
+            self.outcome = outcome;
         }
         if let Some(priority) = patch.priority {
             self.priority = priority;
@@ -960,6 +987,58 @@ mod tests {
         let mut task = Task::from_create(create, Uuid::new_v4()).unwrap();
         task.status = TaskStatus::Done;
         assert!(task.validate().is_err());
+    }
+    #[test]
+    fn outcome_rules_preserve_historical_done_and_validate_utf8_limit() {
+        let create = || {
+            decode::<CreateTask>(serde_json::json!({"project_id":Uuid::new_v4(),"request_id":Uuid::new_v4(),"title":"Outcome"})).unwrap()
+        };
+        let mut task = Task::from_create(create(), Uuid::new_v4()).unwrap();
+        let patch = |value| decode::<TaskPatch>(value).unwrap();
+        assert!(
+            task.apply(patch(
+                serde_json::json!({"status":"done","outcome":" \n\t"})
+            ))
+            .is_err()
+        );
+        assert_eq!(task.status, TaskStatus::Todo);
+        task.apply(patch(
+            serde_json::json!({"status":"done","outcome":"Результат проверен"}),
+        ))
+        .unwrap();
+        assert!(
+            task.apply(patch(serde_json::json!({"outcome":"  "})))
+                .is_err()
+        );
+        task.apply(patch(serde_json::json!({"status":"todo"})))
+            .unwrap();
+        assert_eq!(task.outcome, "Результат проверен");
+        assert!(task.completed_at.is_none());
+        task.apply(patch(serde_json::json!({"status":"done"})))
+            .unwrap();
+        let mut historical = serde_json::to_value(&task).unwrap();
+        historical.as_object_mut().unwrap().remove("outcome");
+        let mut historical: Task = decode(historical).unwrap();
+        historical.validate().unwrap();
+        historical
+            .apply(patch(serde_json::json!({"description":"Historical edit"})))
+            .unwrap();
+        assert_eq!(historical.status, TaskStatus::Done);
+        assert_eq!(historical.outcome, "");
+        historical
+            .apply(patch(serde_json::json!({"status":"todo"})))
+            .unwrap();
+        assert!(
+            historical
+                .apply(patch(serde_json::json!({"status":"done"})))
+                .is_err()
+        );
+        assert!(decode::<TaskPatch>(serde_json::json!({"outcome":null})).is_err());
+        let mut input = create();
+        input.outcome = "я".repeat(32768);
+        Task::from_create(input.clone(), Uuid::new_v4()).unwrap();
+        input.outcome.push('я');
+        assert!(Task::from_create(input, Uuid::new_v4()).is_err());
     }
     #[test]
     fn saved_schema_requires_nullable_fields() {

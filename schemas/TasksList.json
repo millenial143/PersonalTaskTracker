@@ -301,6 +301,11 @@
           "type": "string",
           "format": "uuid"
         },
+        "outcome": {
+          "description": "Plain-text result of completed work; absent in historical v2 records.",
+          "type": "string",
+          "default": ""
+        },
         "parent_task_id": {
           "type": [
             "string",
@@ -368,6 +373,7 @@
         "extensions",
         "file_links",
         "id",
+        "outcome",
         "parent_task_id",
         "planned_on",
         "priority",

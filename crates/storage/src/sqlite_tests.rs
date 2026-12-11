@@ -567,7 +567,12 @@ fn manual_order_rejects_membership_changes_and_cross_sections_without_losing_pag
         reopened.request("tasks.reorder", stale).unwrap_err().code,
         ErrorCode::Conflict
     ));
-    let done = update(&reopened, &second, json!({"status":"done"})).unwrap();
+    let done = update(
+        &reopened,
+        &second,
+        json!({"status":"done","outcome":"Проверено"}),
+    )
+    .unwrap();
     let rows = list(&reopened, &id);
     assert_eq!(rows["tasks"][3]["task"]["id"], done["task"]["id"]);
     assert!(reopened.request("tasks.reorder",json!({"project_id":id,"task_id":first["task"]["id"],"target_task_id":done["task"]["id"],"placement":"before","expected_order_etag":rows["order_etag"],"request_id":Uuid::new_v4()})).is_err());
@@ -696,4 +701,98 @@ fn interrupted_fallback_recovers_only_the_recorded_owned_inode() {
     fs::hard_link(&changed_target, root.path().join("external-link")).unwrap();
     assert!(database::read_text(&changed_target, 100).is_err());
     assert_eq!(fs::read(changed).unwrap(), b"replacement");
+}
+
+#[test]
+fn outcome_completion_copy_and_historical_receipts_survive_reopen() {
+    let (root, store, personal) = fixture();
+    let request =
+        json!({"request_id":Uuid::new_v4(),"project_id":personal,"title":"Outcome compatibility"});
+    let task = store.request("tasks.create", request.clone()).unwrap();
+    let failed = update(&store, &task, json!({"status":"done"})).unwrap_err();
+    assert!(matches!(failed.code, ErrorCode::ValidationError));
+    let unchanged = store
+        .request(
+            "tasks.get",
+            json!({"project_id":personal,"task_id":task["task"]["id"]}),
+        )
+        .unwrap();
+    assert_eq!(unchanged["etag"], task["etag"]);
+    let done = update(
+        &store,
+        &task,
+        json!({"status":"done","outcome":"Verified result"}),
+    )
+    .unwrap();
+    let reopened = Store::new(root.path()).unwrap();
+    let saved = reopened
+        .request(
+            "tasks.get",
+            json!({"project_id":personal,"task_id":task["task"]["id"]}),
+        )
+        .unwrap();
+    assert_eq!(saved["task"]["outcome"], "Verified result");
+    assert!(update(&reopened, &saved, json!({"outcome":" "})).is_err());
+    let copied = reopened.request("tasks.copy", json!({"request_id":Uuid::new_v4(),"project_id":personal,"task_id":done["task"]["id"],"expected_etag":done["etag"],"target_project_id":personal})).unwrap();
+    assert_eq!(copied["task"]["outcome"], "");
+    assert_eq!(copied["task"]["status"], "todo");
+    let opened = update(&reopened, &saved, json!({"status":"todo"})).unwrap();
+    assert_eq!(opened["task"]["outcome"], "Verified result");
+
+    // Simulate pre-0.6 SQLite rows/receipts exactly, including their raw etag.
+    let (conn, _) = database::selected(root.path()).unwrap();
+    let mut old = done["task"].clone();
+    old.as_object_mut().unwrap().remove("outcome");
+    let raw = serde_json::to_string(&old).unwrap();
+    conn.execute(
+        "UPDATE tasks SET json=?1,etag=?2 WHERE id=?3",
+        params![raw, hash(raw.as_bytes()), old["id"].as_str().unwrap()],
+    )
+    .unwrap();
+    let legacy = reopened
+        .request(
+            "tasks.get",
+            json!({"project_id":personal,"task_id":old["id"]}),
+        )
+        .unwrap();
+    assert_eq!(legacy["task"]["outcome"], "");
+    let unchanged_raw: String = conn
+        .query_row(
+            "SELECT json FROM tasks WHERE id=?1",
+            [old["id"].as_str().unwrap()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(raw, unchanged_raw);
+    let edited = update(&reopened, &legacy, json!({"description":"Edit old done"})).unwrap();
+    assert_eq!(edited["task"]["status"], "done");
+    let request_id = request["request_id"].as_str().unwrap();
+    let (payload, result): (String, String) = conn
+        .query_row(
+            "SELECT payload,result FROM receipts WHERE request_id=?1",
+            [request_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let mut payload: Value = serde_json::from_str(&payload).unwrap();
+    payload.as_object_mut().unwrap().remove("outcome");
+    let mut result: Value = serde_json::from_str(&result).unwrap();
+    result["task"].as_object_mut().unwrap().remove("outcome");
+    conn.execute(
+        "UPDATE receipts SET payload=?1,result=?2 WHERE request_id=?3",
+        params![payload.to_string(), result.to_string(), request_id],
+    )
+    .unwrap();
+    let replay = reopened.request("tasks.create", request.clone()).unwrap();
+    assert_eq!(replay["task"]["id"], task["task"]["id"]);
+    assert_eq!(replay["task"]["outcome"], "");
+    let mut changed_request = request;
+    changed_request["outcome"] = json!("Different payload");
+    assert!(matches!(
+        reopened
+            .request("tasks.create", changed_request)
+            .unwrap_err()
+            .code,
+        ErrorCode::IdempotencyMismatch
+    ));
 }

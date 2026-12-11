@@ -240,7 +240,7 @@ async fn sdk_stdio_full_task_lifecycle_filters_and_restart() {
     let found = success(call(&client,"pts_list_tasks",json!({"project_ids":[f.project],"query":"РЕЛИЗ","statuses":["doing"],"priorities":["high"],"tags":["релиз"]})).await);
     assert_eq!(found["tasks"].as_array().unwrap().len(), 1);
     let mut finish = mutation(&changed);
-    finish["patch"] = json!({"status":"done","planned_on":null,"due":null});
+    finish["patch"] = json!({"status":"done","outcome":"Проверено","planned_on":null,"due":null});
     let done = success(call(&client, "pts_update_task", finish).await);
     assert!(done["task"]["due"].is_null());
     assert!(done["task"]["planned_on"].is_null());
@@ -555,7 +555,7 @@ async fn sdk_nested_tasks_preserve_details_and_enforce_hierarchy_scope() {
     assert_eq!(reparented["task"]["parent_task_id"], parent["task"]["id"]);
 
     let mut complete = mutation(&parent);
-    complete["patch"] = json!({"status": "done"});
+    complete["patch"] = json!({"status":"done","outcome":"Проверено"});
     let completed = success(call(&client, "pts_update_task", complete).await);
     assert_eq!(completed["task"]["status"], "done");
     let listed = success(
@@ -686,7 +686,7 @@ async fn sdk_dashboard_planning_survives_restart_and_all_filters_preserve_scope(
     f.owner("tasks.create", json!({"project_id":f.personal,"request_id":Uuid::new_v4(),"title":"Personal planned","planned_on":"2026-12-01"}));
     let finished = f.owner("tasks.create", json!({"project_id":f.project,"request_id":Uuid::new_v4(),"title":"Completed visible only on request"}));
     let mut finish = mutation(&finished);
-    finish["patch"] = json!({"status":"done"});
+    finish["patch"] = json!({"status":"done","outcome":"Проверено"});
     f.owner("tasks.update", finish);
     f.owner("tasks.create", json!({"project_id":f.other,"request_id":Uuid::new_v4(),"title":"PRIVATE OUTSIDE SCOPE","planned_on":"2026-12-01"}));
     let (client, _) = f.client(&profile, ProtocolVersion::V_2026_07_28).await;
@@ -885,4 +885,73 @@ async fn sdk_database_switch_pins_profiles_and_rejects_stale_ui_context() {
     );
     client.cancel().await.unwrap();
     fresh_client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sdk_outcome_required_completion_reopen_copy_and_restart() {
+    let f = Fixture::new();
+    let profile = f.profile(vec![f.project.clone()], true, false);
+    let (client, _) = f.client(&profile, ProtocolVersion::V_2026_07_28).await;
+    let tools = client.list_all_tools().await.unwrap();
+    let update_tool = tools.iter().find(|t| t.name == "pts_update_task").unwrap();
+    assert!(
+        update_tool
+            .description
+            .as_ref()
+            .unwrap()
+            .contains("outcome")
+    );
+    let task = success(
+        call(
+            &client,
+            "pts_create_task",
+            json!({"request_id":Uuid::new_v4(),"project_id":f.project,"title":"Outcome MCP"}),
+        )
+        .await,
+    );
+    assert_eq!(task["task"]["outcome"], "");
+    let mut invalid = mutation(&task);
+    invalid["patch"] = json!({"status":"done","outcome":" \n"});
+    let rejected = call(&client, "pts_update_task", invalid).await;
+    assert_eq!(rejected.is_error, Some(true));
+    assert_eq!(
+        rejected.structured_content.unwrap()["code"],
+        "VALIDATION_ERROR"
+    );
+    let mut complete = mutation(&task);
+    complete["patch"] = json!({"status":"done","outcome":"Implemented and verified through MCP"});
+    let done = success(call(&client, "pts_update_task", complete.clone()).await);
+    assert_eq!(
+        success(call(&client, "pts_update_task", complete).await),
+        done
+    );
+    assert!(done["task"]["completed_at"].is_string());
+    let mut erase = mutation(&done);
+    erase["patch"] = json!({"outcome":""});
+    assert_eq!(
+        call(&client, "pts_update_task", erase).await.is_error,
+        Some(true)
+    );
+    let mut copy = mutation(&done);
+    copy["target_project_id"] = f.project.clone();
+    let copied = success(call(&client, "pts_copy_task", copy).await);
+    assert_eq!(copied["task"]["outcome"], "");
+    let mut open = mutation(&done);
+    open["patch"] = json!({"status":"todo"});
+    let opened = success(call(&client, "pts_update_task", open).await);
+    assert_eq!(opened["task"]["outcome"], done["task"]["outcome"]);
+    assert!(opened["task"]["completed_at"].is_null());
+    client.cancel().await.unwrap();
+    f.stop();
+    let (client, _) = f.client(&profile, ProtocolVersion::V_2026_07_28).await;
+    let restored = success(
+        call(
+            &client,
+            "pts_get_task",
+            json!({"project_id":f.project,"task_id":task["task"]["id"]}),
+        )
+        .await,
+    );
+    assert_eq!(restored["task"], opened["task"]);
+    client.cancel().await.unwrap();
 }

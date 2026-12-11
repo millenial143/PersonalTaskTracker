@@ -117,13 +117,15 @@ impl Store {
                 let payload = serde_json::to_string(&normalized).unwrap();
                 let old: Option<(String, String)> = transaction.query_row("SELECT payload,result FROM receipts WHERE caller=?1 AND method=?2 AND request_id=?3", params![self.caller,method,id], |row| Ok((row.get(0)?,row.get(1)?))).optional().map_err(sql)?;
                 if let Some((old_payload, result)) = old {
-                    if parse::<Value>(&old_payload)? != normalized {
+                    if compatible_receipt_payload(method, parse::<Value>(&old_payload)?)
+                        != normalized
+                    {
                         return Err(ApiError::new(
                             ErrorCode::IdempotencyMismatch,
                             "request_id уже использован с другими данными",
                         ));
                     }
-                    return parse(&result);
+                    return receipt_result(&result);
                 }
                 let legacy_key = hash(format!("{}:{method}:{id}", self.caller).as_bytes());
                 let legacy: Option<(String, String)> = transaction
@@ -135,13 +137,15 @@ impl Store {
                     .optional()
                     .map_err(sql)?;
                 if let Some((old_payload, result)) = legacy {
-                    if parse::<Value>(&old_payload)? != normalized {
+                    if compatible_receipt_payload(method, parse::<Value>(&old_payload)?)
+                        != normalized
+                    {
                         return Err(ApiError::new(
                             ErrorCode::IdempotencyMismatch,
                             "request_id уже использован с другими данными",
                         ));
                     }
-                    return parse(&result);
+                    return receipt_result(&result);
                 }
                 receipt_key = Some((id.to_owned(), payload));
             }
@@ -200,6 +204,26 @@ fn is_mutation(method: &str) -> bool {
             | "instructions.update"
             | "instructions.apply"
     )
+}
+// Preserve request replay across additive DTO fields without rewriting receipts.
+fn compatible_receipt_payload(method: &str, mut value: Value) -> Value {
+    if method == "tasks.create"
+        && let Some(object) = value.as_object_mut()
+    {
+        object.entry("outcome").or_insert(json!(""));
+    } else if method == "tasks.update"
+        && let Some(patch) = value.get_mut("patch").and_then(Value::as_object_mut)
+    {
+        patch.entry("outcome").or_insert(Value::Null);
+    }
+    value
+}
+fn receipt_result(raw: &str) -> Result<Value> {
+    let mut value: Value = parse(raw)?;
+    if let Some(task) = value.get_mut("task").and_then(Value::as_object_mut) {
+        task.entry("outcome").or_insert(json!(""));
+    }
+    Ok(value)
 }
 fn normalized_payload(method: &str, value: &Value) -> Result<Value> {
     Ok(match method {
@@ -682,6 +706,7 @@ impl SqlStore<'_> {
         task.deleted_at = None;
         task.completed_at = None;
         task.status = TaskStatus::Todo;
+        task.outcome.clear();
         task.created_at = now();
         task.updated_at = task.created_at.clone();
         task.revision = 1;

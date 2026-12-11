@@ -49,7 +49,7 @@ class ManagerTests(unittest.TestCase):
                 if action in ("stop", "restart"):
                     stop.assert_called_once_with(target)
                 if action == "status":
-                    status.assert_called_once_with(target)
+                    status.assert_called_once_with(target, mcp=False)
 
     def test_explicit_data_dir_rejects_relative_or_empty_before_actions(self):
         for value in ("", "relative"):
@@ -349,6 +349,57 @@ class ManagerTests(unittest.TestCase):
         process = self.manager.process(42, proc)
         self.assertEqual(process.kind, "service")
         self.assertEqual(process.executable, executable)
+
+    def test_mcp_inventory_reports_loaded_version_without_credentials(self):
+        executable = self.root / "target/debug/pts"
+        executable.parent.mkdir(parents=True)
+        executable.write_bytes(b"mock executable")
+        data = str(self.root / "selected data")
+        proc, path = self.fake_proc(executable=str(executable), args=[str(executable), "--pts-cli", "mcp", "--profile", "private-profile", "--data-dir", data], environment={"APPIMAGE": str(self.image()), "SECRET_TOKEN": "private-secret"})
+        response = subprocess.CompletedProcess([], 0, "pts 0.5.0\n", "")
+        with patch.object(subprocess, "run", return_value=response) as run:
+            report = self.manager.mcp_processes(proc)
+        self.assertEqual(report, [{"pid": 42, "executable": str(executable), "appimage": str(self.image()), "data_dir": data, "version": "0.5.0"}])
+        self.assertNotIn("private", json.dumps(report))
+        command = run.call_args.args[0]
+        self.assertTrue(command[0].startswith("/proc/self/fd/"))
+        self.assertEqual(command[1:], ["--pts-cli", "--version"])
+        self.assertEqual(run.call_args.kwargs["timeout"], 3)
+        self.assertEqual(run.call_args.kwargs["pass_fds"], (int(command[0].split("/")[-1]),))
+        with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired(command, 3)):
+            self.assertIsNone(self.manager.mcp_processes(proc)[0]["version"])
+        with patch.object(os, "open", side_effect=PermissionError), patch.object(subprocess, "run") as run:
+            self.assertIsNone(self.manager.mcp_processes(proc)[0]["version"])
+            run.assert_not_called()
+        (path / "cmdline").write_bytes(os.fsencode(str(executable)) + b"\0--pts-cli\0service\0--data-dir\0" + os.fsencode(data))
+        with patch.object(subprocess, "run") as run:
+            self.assertEqual(self.manager.mcp_processes(proc), [])
+            run.assert_not_called()
+
+    def test_mcp_inventory_scopes_appimage_and_handles_process_replacement(self):
+        # A mounted binary normally lives outside this repository.
+        with tempfile.TemporaryDirectory(prefix=".mount_pts") as mount:
+            mounted = Path(mount) / "pts-desktop"
+            mounted.write_bytes(b"mock executable")
+            proc, path = self.fake_proc(executable=str(mounted), args=[str(mounted), "--pts-cli", "mcp", "--profile", "id"], environment={"APPIMAGE": str(self.image())})
+            with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "pts 0.4.0\n", "")):
+                self.assertEqual(self.manager.mcp_processes(proc)[0]["version"], "0.4.0")
+            (path / "environ").write_bytes(b"APPIMAGE=/other/project.AppImage")
+            with patch.object(subprocess, "run") as run:
+                self.assertEqual(self.manager.mcp_processes(proc), [])
+                run.assert_not_called()
+            (path / "environ").write_bytes(b"APPIMAGE=" + os.fsencode(self.image()))
+            def replaced(*args, **kwargs):
+                (path / "stat").write_text("42 (pts-desktop) S " + "0 " * 18 + "999 0\n")
+                return subprocess.CompletedProcess([], 0, "pts 0.4.0\n", "")
+            with patch.object(subprocess, "run", side_effect=replaced):
+                self.assertEqual(self.manager.mcp_processes(proc), [])
+
+    def test_status_mcp_can_diagnose_even_without_service(self):
+        output = io.StringIO()
+        with patch.object(self.manager, "service", return_value=(None, "not running")), patch.object(self.manager, "mcp_processes", return_value=[{"pid": 42}]), redirect_stdout(output):
+            self.manager.status(self.manager.data_dir(), mcp=True)
+        self.assertEqual(json.loads(output.getvalue()), {"available_appimage": None, "service_error": "not running", "mcp_processes": [{"pid": 42}]})
 
     def test_newer_dev_service_can_use_debug_cli(self):
         self.image()

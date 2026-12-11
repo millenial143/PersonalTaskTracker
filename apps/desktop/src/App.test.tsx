@@ -18,7 +18,7 @@ function project(id: string, name: string): ProjectView {
   return { project_id: id, name, canonical_path: `/tmp/projects/${name}`, availability: 'available', etag: 'project-etag', diagnostics: [], project: { schema_version: 1, id, name, description: '', created_at: timestamp, updated_at: timestamp, archived_at: null, revision: 1 } };
 }
 function task(title: string, owner = personalId): TaskView {
-  return { task: { schema_version: 2, id: crypto.randomUUID(), project_id: owner, parent_task_id: null, title, description: '', status: 'todo', priority: 'none', planned_on: null, due: null, tags: [], checklist: [], file_links: [], source: null, created_at: timestamp, updated_at: timestamp, completed_at: null, deleted_at: null, revision: 1, extensions: {} }, etag: 'etag-one', availability: 'available', committed: true, index_pending: false };
+  return { task: { schema_version: 2, id: crypto.randomUUID(), project_id: owner, parent_task_id: null, title, description: '', outcome: '', status: 'todo', priority: 'none', planned_on: null, due: null, tags: [], checklist: [], file_links: [], source: null, created_at: timestamp, updated_at: timestamp, completed_at: null, deleted_at: null, revision: 1, extensions: {} }, etag: 'etag-one', availability: 'available', committed: true, index_pending: false };
 }
 function apiError(code: ApiError['code'], message: string): ApiError {
   return { code, message, retryable: true, request_id: null, field_errors: {}, current: null };
@@ -87,7 +87,7 @@ describe('P02 task interface', () => {
   });
 
   it('does not optimistically complete on conflict; refreshing obtains the current version', async () => {
-    const initial = task('Проверить контракт'); taskViews = [initial];
+    const initial = task('Проверить контракт'); initial.task.outcome = 'Контракт проверен'; taskViews = [initial];
     api.updateTask.mockImplementationOnce(async () => { taskViews = [{ ...initial, etag: 'external-version', task: { ...initial.task, status: 'done', completed_at: timestamp, revision: 2 } }]; throw apiError('CONFLICT', 'Файл изменён другим процессом'); });
     const user = userEvent.setup(); mount(); await ready();
     const checkbox = await screen.findByRole('checkbox', { name: 'Завершить: Проверить контракт' });
@@ -106,7 +106,7 @@ describe('P02 task interface', () => {
   });
 
   it('reuses a status-operation request ID after a lost response', async () => {
-    taskViews = [task('Не дублировать операцию')];
+    const prepared = task('Не дублировать операцию'); prepared.task.outcome = 'Готово'; taskViews = [prepared];
     api.updateTask.mockRejectedValueOnce(apiError('IO_ERROR', 'Нет ответа'));
     const user = userEvent.setup(); mount(); await ready();
     await user.click(await screen.findByRole('checkbox', { name: 'Завершить: Не дублировать операцию' }));
@@ -641,7 +641,7 @@ describe('Project task order and row interaction', () => {
     }
   }
   it('numbers rows and opens whitespace or deadline without opening on checkbox clicks', async () => {
-    const first = task('Первая'), second = task('Вторая'); second.task.due = { kind: 'date', date: '2026-12-20' }; taskViews = [first, second];
+    const first = task('Первая'), second = task('Вторая'); first.task.outcome = 'Готово'; second.task.due = { kind: 'date', date: '2026-12-20' }; taskViews = [first, second];
     const user = userEvent.setup(); mount(); await ready();
     expect(within(row('Первая')).getByLabelText('Номер задачи: 1')).toHaveTextContent('1');
     expect(within(row('Вторая')).getByLabelText('Номер задачи: 2')).toHaveTextContent('2');

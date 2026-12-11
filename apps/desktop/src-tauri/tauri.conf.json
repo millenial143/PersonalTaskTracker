@@ -20,7 +20,7 @@
     "windows": [
       {
         "label": "main",
-        "dragDropEnabled": false,
+        "dragDropEnabled": true,
         "title": "Personal Tracking System",
         "width": 1120,
         "height": 780,

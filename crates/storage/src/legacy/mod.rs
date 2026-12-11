@@ -1414,7 +1414,7 @@ mod tests {
         let (root, store, id) = setup();
         let task=store.request("tasks.create",json!({"request_id":Uuid::new_v4(),"project_id":id,"title":"  Кириллица ✓  ","extensions":{"custom":{"x":7}}})).unwrap();
         assert_eq!(task["task"]["title"], "Кириллица ✓");
-        let done=store.request("tasks.update",json!({"request_id":Uuid::new_v4(),"project_id":id,"task_id":task["task"]["id"],"expected_etag":task["etag"],"patch":{"status":"done"}})).unwrap();
+        let done=store.request("tasks.update",json!({"request_id":Uuid::new_v4(),"project_id":id,"task_id":task["task"]["id"],"expected_etag":task["etag"],"patch":{"status":"done","outcome":"Проверено"}})).unwrap();
         assert_eq!(done["task"]["revision"], 2);
         assert!(done["task"]["completed_at"].is_string());
         assert_eq!(done["task"]["extensions"], task["task"]["extensions"]);
@@ -1435,7 +1435,7 @@ mod tests {
         let mut raw = fs::read(&path).unwrap();
         raw.push(b'\n');
         fs::write(&path, &raw).unwrap();
-        let e=store.request("tasks.update",json!({"request_id":Uuid::new_v4(),"project_id":id,"task_id":task["task"]["id"],"expected_etag":task["etag"],"patch":{"status":"done"}})).unwrap_err();
+        let e=store.request("tasks.update",json!({"request_id":Uuid::new_v4(),"project_id":id,"task_id":task["task"]["id"],"expected_etag":task["etag"],"patch":{"status":"done","outcome":"Проверено"}})).unwrap_err();
         assert_eq!(code(e), "CONFLICT");
         assert_eq!(fs::read(path).unwrap(), raw);
     }
@@ -1714,7 +1714,7 @@ mod tests {
                 .join(format!("{}.json", task["task"]["id"].as_str().unwrap()));
             let before = fs::read(&path).unwrap();
             let request_id = Uuid::new_v4();
-            let req = json!({"request_id":request_id,"project_id":id,"task_id":task["task"]["id"],"expected_etag":task["etag"],"patch":{"status":"done"}});
+            let req = json!({"request_id":request_id,"project_id":id,"task_id":task["task"]["id"],"expected_etag":task["etag"],"patch":{"status":"done","outcome":"Проверено"}});
             let result = store.request("tasks.update", req.clone()).unwrap();
             let receipt = root.path().join("journal").join(format!(
                 "{}.json",

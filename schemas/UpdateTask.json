@@ -159,6 +159,11 @@
             "$ref": "#/$defs/FileLink"
           }
         },
+        "outcome": {
+          "type": [
+            "string"
+          ]
+        },
         "parent_task_id": {
           "type": [
             "string",

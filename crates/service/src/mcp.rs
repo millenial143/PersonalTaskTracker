@@ -93,7 +93,7 @@ fn tools() -> Vec<Tool> {
         ),
         tool::<UpdateTask>(
             "pts_update_task",
-            "Изменить задачу с expected_etag и request_id. patch.parent_task_id меняет родителя в том же проекте, null отделяет подзадачу; patch.due=null убирает дедлайн. planned_on независима от due: patch.planned_on=null снимает только плановую дату. patch.status=done завершает только эту задачу. При CONFLICT перечитайте задачу и согласуйте изменение, не затирайте его вслепую.",
+            "Изменить задачу с expected_etag и request_id. patch.parent_task_id меняет родителя в том же проекте, null отделяет подзадачу; patch.due=null убирает дедлайн. planned_on независима от due: patch.planned_on=null снимает только плановую дату. patch.outcome — текст итога; для перехода в done нужен непустой итог (можно передать его тем же patch). patch.status=done завершает только эту задачу. patch.status=todo открывает завершённую задачу, сохраняя итог. При CONFLICT перечитайте задачу и согласуйте изменение, не затирайте его вслепую.",
             false,
             true,
         ),
@@ -190,10 +190,7 @@ impl ServerHandler for Bridge {
         self.request("projects.list", json!({}))
             .await
             .map_err(|error| {
-                ErrorData::invalid_request(
-                    "Доступ MCP-профиля запрещён",
-                    serde_json::to_value(error).ok(),
-                )
+                ErrorData::invalid_request(error.message.clone(), serde_json::to_value(error).ok())
             })?;
         if request.is_some_and(|params| params.cursor.is_some()) {
             return Err(ErrorData::invalid_params(
