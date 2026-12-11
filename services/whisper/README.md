@@ -1,0 +1,144 @@
+# Whisper на NVIDIA GPU с HTTPS
+
+Самостоятельный сервис распознавания для Personal Tracking System. Скопируйте **всю папку `services/whisper`** на машину с GPU: остальные исходники проекта не нужны. `configure.py` использует только стандартную библиотеку Python и создаёт `compose.yaml`, `.env`, `runtime.env` и `Caddyfile`. Генератор не устанавливает драйверы, не скачивает модель и не запускает Docker.
+
+В конфигураторе выбираются движок **`openai`** (официальный `openai-whisper`) или **`faster`** (`faster-whisper`/CTranslate2), а также модель **`tiny`, `base`, `small`, `medium` или `large-v3`**. По умолчанию — `openai` + `medium`. Оба движка работают на NVIDIA CUDA; runtime-образ содержит оба пакета, выбор применяется при запуске контейнера. Контракт sync-server сохранён: `POST /v1/transcribe`, MP3 в теле, Bearer-ключ, JSON с полем `text`.
+
+## Что нужно на машине
+
+- Linux, Docker Engine и Docker Compose **2.30+** (`env_file.format: raw`).
+- NVIDIA GPU и рабочий драйвер, совместимый с CUDA 12.6, а также настроенный NVIDIA Container Toolkit для Docker. Контейнер использует `pytorch/pytorch:2.7.1-cuda12.6-cudnn9-runtime`.
+- RTX 3060 подходит по архитектуре CUDA. Ориентиры upstream для официального Whisper: `tiny`/`base` ~1 ГБ VRAM, `small` ~2 ГБ, `medium` ~5 ГБ, большая модель ~10 ГБ. Требуется запас, занятая другими приложениями память может вызвать OOM; `large-v3` может не поместиться в некоторые варианты RTX 3060. Эти числа не являются гарантией для faster-whisper или результатом проверки конкретной машины пользователя.
+- Место на диске для CUDA-образа и постоянного кэша выбранных моделей. Первому запуску каждой пары движок/модель нужен интернет: официальный Whisper скачивает checkpoint `.pt`, faster-whisper — свой набор модели. Кэши разных движков разделены (`/models/openai` и `/models/faster`); форматы не взаимозаменяемы. Повторный запуск той же пары использует её кэш.
+- Запас RAM: `/tmp` контейнера — tmpfs с пределом 768 МиБ. Он нужен для входного MP3 до 128 МиБ и декодированного mono float32 до двух часов (~461 МБ), плюс память Python/PyTorch и модели. Размер tmpfs — предел, а не предварительное резервирование всей памяти.
+
+Проверка доступа Docker к GPU (скачивает образ, не запускает сервис):
+
+```bash
+nvidia-smi
+docker run --rm --gpus all pytorch/pytorch:2.7.1-cuda12.6-cudnn9-runtime nvidia-smi
+```
+
+Если CUDA недоступна контейнеру, сервис завершит запуск с ошибкой. Автоматического перехода на CPU нет.
+
+## Настройка и запуск
+
+В скопированной папке:
+
+```bash
+python3 configure.py
+docker compose up -d --build
+docker compose logs -f whisper caddy
+```
+
+По умолчанию: `https://localhost:18001`, входящий интерфейс `127.0.0.1`, TLS `internal`, Compose-проект `pts-whisper` и одна доступная GPU, движок `openai`, модель `medium`. Для подключения **с другой машины** задайте реальный IP/домен машины Whisper и `0.0.0.0` для входящего интерфейса. `localhost` в контейнере sync обозначает сам sync-контейнер.
+
+Пример генерации без вопросов о параметрах:
+
+```bash
+python3 configure.py --non-interactive --address 192.168.1.50 --bind 0.0.0.0
+```
+
+Генератор создаёт случайный ключ, если `PTS_ASR_KEY` не задан и прежнего ключа нет. В интерактивном режиме можно ввести свой ключ скрытым вводом. Ключ находится в `runtime.env` и не выводится генератором. Его нужно перенести в настройки сервера синхронизации, не публикуя файл. Не выполняйте `source runtime.env`: это файл Compose с буквальными значениями, а не shell-скрипт. Права создаются по обычному umask, принудительных chmod нет.
+
+Повторная генерация показывает предупреждение и требует **`y`**, включая `--non-interactive`. Другой ответ/EOF отменяет замену. Ключ, имя Compose-проекта, движок и модель сохраняются, если новые явно не заданы. Остальные параметры берутся из текущих аргументов/ответов — при повторной генерации задавайте нужные адрес, порты и GPU снова. Для смены ключа передайте новый `PTS_ASR_KEY` через окружение либо введите его в интерактивном режиме. После изменения:
+
+```bash
+docker compose up -d --force-recreate
+```
+
+Параметры:
+
+| Параметр | По умолчанию | Назначение |
+|---|---|---|
+| `--address` | `localhost` | IP/домен сертификата, без схемы и порта |
+| `--bind` | `127.0.0.1` | IP интерфейса, `0.0.0.0` для внешнего доступа |
+| `--https-port` | `18001` | Внешний HTTPS-порт |
+| `--tls` | `internal` | `internal` или `public` |
+| `--http-port` | `18081` | HTTP-порт для public/ACME |
+| `--engine` | существующий / `openai` | `openai` либо `faster`, оба на CUDA |
+| `--model` | существующая / `medium` | `tiny`, `base`, `small`, `medium` либо `large-v3` |
+| `--gpu-device` | пусто | Индекс/UUID одной NVIDIA GPU, например `0` или `GPU-…` |
+| `--project` | существующий / `pts-whisper` | Стабильное имя Compose-проекта и его томов |
+| `--output` | папка скрипта | Другая полная копия самостоятельной папки Whisper |
+
+Переключение движка и модели, например на faster-whisper small:
+
+```bash
+python3 configure.py --non-interactive --address 192.168.1.50 --bind 0.0.0.0 --engine faster --model small
+docker compose up -d --force-recreate
+```
+
+Подтвердите перезапись `y`. Значения сохраняются в `PTS_ASR_ENGINE` и `PTS_ASR_MODEL` внутри `runtime.env`. Ключ не меняется от переключения движка, URL/API для sync остаются прежними; выбранная модель загрузится при первом запуске. Чтобы вернуться к официальной medium, задайте `--engine openai --model medium`. GPU/адрес/порты при повторной генерации задавайте нужными явно. После обновления самих исходников/зависимостей сначала пересоберите образ: `docker compose up -d --build`.
+
+`whisper` слушает обычный HTTP на порту 8000 **только внутри Docker-сети**. Наружу публикуются порты Caddy; доступ к GPU выдаётся только Whisper, а не Caddy. Caddy запускается без ожидания загрузки модели: во время её скачивания/загрузки запросы могут получать 502, которые sync-server автоматически повторит.
+
+## TLS internal: IP, локальная сеть или localhost
+
+Caddy создаёт собственный CA и сертификат на `--address`. Для IPv4/IPv6 генератор добавляет `default_sni`, чтобы клиенты без SNI тоже получали сертификат. Подключайтесь по адресу, указанному при генерации: сертификат `localhost` не заменяет сертификат на IP.
+
+Экспорт **публичного** корневого сертификата Caddy:
+
+```bash
+docker compose exec -T caddy cat /data/caddy/pki/authorities/local/root.crt > whisper-ca.crt
+curl --cacert whisper-ca.crt https://192.168.1.50:18001/health
+```
+
+Во втором примере замените IP адресом своей конфигурации. Первый запрос может потребовать дождаться создания CA; `/health` станет доступен после загрузки модели. Для браузера CA добавляется в доверенные сертификаты системы/браузера отдельно. Установка CA внутри Caddy-контейнера не делает его доверенным на других устройствах. Отключать TLS-проверку в sync-server не нужно.
+
+## TLS public: публичный домен
+
+У домена должен быть DNS на эту машину. Стандартные внешние порты **80 и 443** должны доходить до Caddy (напрямую либо через проброс портов); произвольный внешний 18001 без настройки ACME сам по себе сертификат не выдаст.
+
+```bash
+python3 configure.py --non-interactive --address asr.example.com --bind 0.0.0.0 --tls public --https-port 443 --http-port 80
+docker compose up -d --build
+```
+
+Caddy получает и продлевает публичный сертификат. Передавать Whisper CA серверу синхронизации в этом случае не требуется.
+
+## Подключение sync-server
+
+На сервере синхронизации задайте базовый `PTS_ASR_URL`, например `https://192.168.1.50:18001` (**без `/v1/transcribe`**), и тот же `PTS_ASR_KEY`, который сохранён в Whisper `runtime.env`. Ключ устройства desktop/mobile не является ключом Whisper.
+
+Для `internal` скопируйте только публичный `whisper-ca.crt` на машину sync-server и укажите его генератору sync:
+
+```bash
+python3 configure.py --processing-ca /absolute/path/to/whisper-ca.crt
+docker compose up -d --force-recreate
+```
+
+Эти команды выполняются **в папке sync-server**. Генератор запросит адреса и ключи Whisper/LLM. При повторной настройке подтвердите перезапись `y` и укажите все нужные параметры. Для включения обработки sync требует обе пары: `PTS_ASR_URL`/`PTS_ASR_KEY` и `PTS_LLM_URL`/`PTS_LLM_KEY`.
+
+Генератор sync копирует CA в свою папку и подключает как `PTS_PROCESSING_CA_FILE`. Если LLM использует другой внутренний CA, объедините публичные CA Whisper и LLM в один PEM-файл (`cat whisper-ca.crt llm-ca.crt > processing-ca.pem`, общий размер не более 64 КиБ) и передайте его через `--processing-ca`. Sync с rustls поддерживает такой PEM bundle. При публично доверенном сертификате LLM дополнительный CA для неё не нужен. Закрытые ключи Caddy между машинами не копируются.
+
+Сохранённые MP3 обрабатываются автоматически. При недоступности Whisper/LLM sync повторяет текущий этап с паузой до 15 минут без лимита числа попыток. Ранее получившие `failed` записи требуют ручного `/retry` после устранения причины.
+
+## API и диагностика
+
+- `GET /health` — готовность загруженной модели, без ключа. Поля `engine`, `model` и `device` показывают фактически выбранные движок, модель и CUDA.
+- `POST /v1/transcribe` — `Authorization: Bearer <PTS_ASR_KEY>`, `Content-Type: audio/mpeg`, тело MP3. Пример ответа при `medium`: `{"text":"…","language":"ru","model":"medium","duration_seconds":12.5}`; поле `model` соответствует выбранной модели.
+- Лимиты: 128 МиБ MP3, длительность до двух часов, один запрос распознавания одновременно. Конкурентный запрос получает 503 `BUSY`; sync повторит его.
+- Ошибка: `{"error":{"code":"…","message":"…","retryable":true}}`. Аудио/тексты и ключи не должны попадать в логи. Ошибки отдельных попыток также сохраняет и логирует сервер синхронизации.
+
+```bash
+docker compose ps
+docker compose logs --tail=100 whisper caddy
+docker compose exec -T whisper python -c "import torch; print(torch.cuda.is_available()); print(torch.cuda.get_device_name(0))"
+```
+
+Доступность GPU и `/health` ещё не подтверждают правильное распознавание: отдельно отправьте синтетический или разрешённый тестовый MP3 и проверьте непустой текст. Логи sync смотрятся на другой машине: `docker compose logs -f sync`.
+
+## Данные и обновление
+
+Тома `model-cache`, `caddy-data` и `caddy-config` сохраняют модель и сертификаты. `docker compose down` их не удаляет; `down -v` удаляет. После обновления исходников выполните `docker compose up -d --build`. Не меняйте имя проекта без переноса/подключения существующих томов: новое имя создаст отдельный кэш и CA, которому sync ещё не доверяет.
+
+Whisper хранит MP3/декодированное аудио только временно в tmpfs для текущего запроса. Постоянные исходные записи и расшифровки хранятся на сервере синхронизации.
+
+Проверки конфигуратора без GPU/Docker:
+
+```bash
+python3 test_configure.py
+```
+
+Источники: [OpenAI Whisper](https://github.com/openai/whisper), [faster-whisper](https://github.com/SYSTRAN/faster-whisper), [Docker Compose GPU reservations](https://docs.docker.com/compose/how-tos/gpu-support/), [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html), [Caddy internal TLS](https://caddyserver.com/docs/caddyfile/directives/tls#internal).

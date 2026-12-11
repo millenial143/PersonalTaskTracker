@@ -1,5 +1,4 @@
 **
-!services
-!services/whisper
-!services/whisper/**
-**/__pycache__
+!app.py
+!requirements.txt
+!Dockerfile

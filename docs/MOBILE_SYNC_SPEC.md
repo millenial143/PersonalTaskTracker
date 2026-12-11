@@ -24,7 +24,7 @@ Whisper/LLM могут быть выключены несколько часов
 | Аудио Android | AudioRecord, foreground microphone service, PCM 16 kHz/mono/16-bit draft, LAME 3.100/NDK 28.2; готовая запись MP3 64 kbps |
 | Desktop | существующие React/Tauri/Rust, отдельная настройка сервера, ручная синхронизация и разрешение конфликтов |
 | Sync server | `services/sync-server`, Rust/Axum/Tokio/rusqlite, постоянная SQLite и файловые каталоги, один worker по умолчанию |
-| ASR | `services/whisper`, Python 3.12/FastAPI/faster-whisper, закреплённая Whisper medium; CPU int8 по умолчанию |
+| ASR | `services/whisper`, FastAPI, выбор `openai-whisper` или `faster-whisper` и размера tiny/base/small/medium/large-v3; NVIDIA CUDA/FP16, самостоятельный Compose с HTTPS; по умолчанию OpenAI medium |
 | LLM | существующий HTTP-контракт; подготовленный `services/mock-llm` для разработки, адаптер пользователя для реальной обработки |
 | Развёртывание | Docker Compose, Caddy HTTPS, приватная сеть моделей, постоянные тома |
 
@@ -80,7 +80,7 @@ CAS-конфликт показывает проект/задачу и два в
 
 ## Развёртывание и защита
 
-Compose содержит sync server, Whisper medium, LLM/mock и Caddy. База/аудио/дневник/сертификаты — постоянные тома. Внешняя точка входа — Caddy HTTPS; для локальных debug-проверок HTTP привязан только к loopback. Никаких default production keys. Локальная CLI сервера создаёт 256-bit ключи устройств, показывает их один раз, сохраняет только hash; отзыв немедленно закрывает все маршруты, включая скачивание файлов.
+Sync server и его Caddy разворачиваются отдельно от Whisper и LLM/mock. Самостоятельная папка `services/whisper` содержит свой Compose с GPU API, Caddy HTTPS и постоянными томами кэша модели/сертификатов; наружу публикуется только Caddy. База/аудио/дневник хранятся в постоянном томе sync server. HTTP API моделей используется только во внутренней Docker-сети; межмашинное обращение к Whisper идёт по HTTPS с проверкой CA и имени. Никаких default production keys. Локальная CLI сервера создаёт 256-bit ключи устройств, показывает их один раз, сохраняет только hash; отзыв немедленно закрывает все маршруты, включая скачивание файлов.
 
 Для публичного домена используется автоматически обновляемый публичный сертификат при корректных DNS/доступности портов. Для IP/домашней сети можно использовать внутренний CA Caddy: оператор передаёт публичный root certificate в настройки клиентов и использует адрес, указанный в SAN. Tailscale не заменяет проверку ключа/TLS. `trust-all`, отключение hostname verification и обход просроченного сертификата запрещены.
 

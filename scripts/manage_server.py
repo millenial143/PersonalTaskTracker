@@ -110,7 +110,7 @@ def export_ca():
 def fixture():
     destination = LOCAL / "fixtures"
     destination.mkdir(parents=True, exist_ok=True)
-    run(["docker", "build", "--target", "fixture", "--tag", "pts-whisper-fixture:dev", "--file", "services/whisper/Dockerfile", "."])
+    run(["docker", "build", "--target", "fixture", "--tag", "pts-whisper-fixture:dev", "--file", ROOT / "services/whisper/Dockerfile", ROOT / "services/whisper"])
     # No host-directory mount: write the synthetic waveform through stdout.
     result = run(["docker", "run", "--rm", "--network", "none", "pts-whisper-fixture:dev", "-v", "ru", "-s", "130", "--stdout", "Подготовить заметки для встречи. Проверить список задач на завтра."], capture=True)
     wav = destination / "speech.wav"
@@ -120,15 +120,19 @@ def fixture():
     print(f"Synthetic speech fixtures: {destination}")
 
 
-def asr_check():
+def asr_check(whisper_dir):
+    if not whisper_dir.is_absolute():
+        raise RuntimeError("Whisper directory must be absolute")
+    if not (whisper_dir / "compose.yaml").is_file():
+        raise RuntimeError("Configure the standalone Whisper deployment first: services/whisper/README.md")
     audio = LOCAL / "fixtures/speech.mp3"
     if not audio.exists():
         raise RuntimeError("Run server.sh fixture first")
-    command = "import os,sys,json,urllib.request; data=sys.stdin.buffer.read(); req=urllib.request.Request('http://127.0.0.1:8000/v1/transcribe',data=data,headers={'Content-Type':'audio/mpeg','Authorization':'Bearer '+os.environ['PTS_ASR_KEY']}); result=json.load(urllib.request.urlopen(req,timeout=300)); assert result['model']=='medium' and result['text'].strip(); print(json.dumps(result,ensure_ascii=False))"
-    result=run(compose("exec", "-T", "whisper", "python", "-c", command),capture=True,input_data=audio.read_bytes())
+    command = "import os,sys,json,urllib.request; data=sys.stdin.buffer.read(); req=urllib.request.Request('http://127.0.0.1:8000/v1/transcribe',data=data,headers={'Content-Type':'audio/mpeg','Authorization':'Bearer '+os.environ['PTS_ASR_KEY']}); result=json.load(urllib.request.urlopen(req,timeout=300)); assert result['model']==os.environ.get('PTS_ASR_MODEL', 'medium') and result['text'].strip(); print(json.dumps(result,ensure_ascii=False))"
+    result=run(["docker", "compose", "--project-directory", whisper_dir, "--file", whisper_dir / "compose.yaml", "exec", "-T", "whisper", "python", "-c", command], capture=True, input_data=audio.read_bytes())
     value=json.loads(result.stdout)
     (LOCAL / "fixtures/asr-result.json").write_text(json.dumps(value,ensure_ascii=False,indent=2)+"\n")
-    print(f"Real Whisper medium recognized synthetic speech: {len(value['text'])} characters; result in {LOCAL / 'fixtures/asr-result.json'}")
+    print(f"Whisper {value['model']} recognized synthetic speech: {len(value['text'])} characters; result in {LOCAL / 'fixtures/asr-result.json'}")
 
 
 def backup(path):
@@ -190,8 +194,10 @@ def main():
     parser.add_argument("--project", default=None, help="Separate Compose project for isolated restore checks")
     parser.add_argument("--operator-dir", type=Path, default=OPERATOR, help="Absolute private operator directory")
     commands = parser.add_subparsers(dest="command", required=True)
-    for command in ("init", "down", "status", "ca", "fixture", "check", "check-asr", "asr-check", "info"):
+    for command in ("init", "down", "status", "ca", "fixture", "check", "check-asr", "info"):
         commands.add_parser(command)
+    asr = commands.add_parser("asr-check")
+    asr.add_argument("--whisper-dir", type=Path, default=ROOT / "services/whisper", help="Absolute path to the configured standalone Whisper folder")
     build = commands.add_parser("build")
     build.add_argument("services", nargs="*", choices=("sync",))
     up = commands.add_parser("up")
@@ -230,7 +236,7 @@ def main():
     elif args.command == "ca": export_ca()
     elif args.command == "fixture": fixture()
     elif args.command == "asr-check":
-        raise RuntimeError("Whisper is deployed on the processing machine; run its checks there")
+        asr_check(args.whisper_dir)
     elif args.command == "check-asr":
         python = ROOT / ".cache/mobile-tools/services-venv/bin/python"
         if not python.exists():

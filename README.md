@@ -23,7 +23,8 @@
 Для следующего этапа добавлены отдельные инструменты подготовки окружения и изолированные проверки:
 
 - [Android toolchain](docs/ANDROID_TOOLCHAIN.md): SDK/JDK/NDK, Kotlin/Compose, Room, WorkManager и MP3; команды `prepare-android.sh`.
-- [Серверный toolchain и Whisper medium](docs/SERVER_TOOLCHAIN.md): Python, модель, CPU inference и отдельный Rust HTTP fixture; команды `prepare-services.sh`.
+- [Самостоятельный GPU Whisper](services/whisper/README.md): выбор OpenAI Whisper / faster-whisper и размера модели, NVIDIA CUDA, генератор Compose и HTTPS для подключения сервера синхронизации.
+- [Серверный toolchain и Whisper medium](docs/SERVER_TOOLCHAIN.md): лёгкие HTTP/test-зависимости, FFmpeg и отдельный Rust HTTP fixture; команды `prepare-services.sh`.
 - [Мок LLM](docs/MOCK_LLM.md): тестовая обработка текста по HTTP, локально или в Docker; команды `mock-llm.sh`.
 
 Этот этап готовит зависимости и средства проверки. Android-клиент, сервер синхронизации, обмен рабочей базой и полный сценарий дневника ещё не реализованы; мок заменяет только будущий LLM-адаптер. Загрузки и сборки проверочных приложений хранятся в `.cache/mobile-tools/`, отдельно от рабочих данных. Обычные desktop-команды не устанавливают эти зависимости автоматически; результаты запусков фиксируются в журнале реализации.

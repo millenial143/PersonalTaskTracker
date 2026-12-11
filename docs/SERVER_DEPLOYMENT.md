@@ -19,6 +19,12 @@ Whisper и LLM разворачиваются отдельно, на машин�
 
 Подробности очереди, восстановления и логов: [RECORDING_PROCESSING.md](RECORDING_PROCESSING.md). Временные ошибки Whisper/LLM повторяются без лимита с паузой до 15 минут; каждая ошибка логируется в stderr сервера (`docker compose logs -f sync`).
 
+## Отдельная машина Whisper с GPU
+
+Скопируйте целиком [`services/whisper/`](../services/whisper/README.md) на машину с NVIDIA GPU (в том числе RTX 3060), Docker/Compose и настроенным NVIDIA Container Toolkit. Из этой папки выполните `python3 configure.py`, затем `docker compose up -d --build`. Генератор позволяет выбрать движок `openai`/`faster` и размер `tiny`/`base`/`small`/`medium`/`large-v3` (по умолчанию OpenAI medium), создаёт свой Compose, GPU reservation, Caddyfile, ключ и тома кэша модели/сертификатов. По умолчанию HTTPS-порт — 18001; при доступе с другой машины укажите её реальный IP/домен и bind-интерфейс. Первый запуск скачивает модель.
+
+В sync-server укажите базовый `PTS_ASR_URL=https://<адрес-Whisper>:18001` и соответствующий `PTS_ASR_KEY` из приватного `runtime.env` Whisper. В режиме internal скопируйте только публичный root CA Whisper и подключите его через `configure.py --processing-ca /путь/whisper-ca.crt`. Приватный ключ Caddy остаётся на машине Whisper. Для публично доверенного сертификата дополнительный CA обычно не нужен. Если у Whisper и LLM разные внутренние CA, их публичные PEM-сертификаты можно объединить в один файл для `--processing-ca`; используемый rustls читает все сертификаты PEM. Настройки обработки требуют также URL и ключ LLM. Полные команды экспорта CA, подключения и диагностики приведены в README Whisper.
+
 ## Существующий стенд разработки
 
 Корневые `server.sh`, `scripts/manage_server.py`, `compose.sync.yaml` сохранены для прежнего стенда и не входят в переносимый комплект. Корневой Compose тоже содержит только sync и Caddy. Его `build`/`up` больше не запускают Whisper/LLM.

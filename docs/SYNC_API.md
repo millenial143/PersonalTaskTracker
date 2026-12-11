@@ -123,6 +123,6 @@ ACK выдаётся только после проверки размера/х�
 
 ## Внутренние сервисы
 
-Whisper: `GET /health`; `POST /v1/transcribe` с Bearer внутреннего ASR-ключа, `Content-Type: audio/mpeg`, сырыми MP3-байтами → `{"text":"...","language":"ru","model":"medium","duration_seconds":12.3}`. 128 MiB/2 часа; одна inference-задача одновременно, CPU int8 по умолчанию. Неверное аудио — 422, временная ошибка — 503. Логи не содержат аудио/текст/ключ.
+Whisper: `GET /health`; `POST /v1/transcribe` с Bearer внутреннего ASR-ключа, `Content-Type: audio/mpeg`, сырыми MP3-байтами → `{"text":"...","language":"ru","model":"medium","duration_seconds":12.3}` (поле `model` соответствует выбранному размеру). 128 MiB/2 часа; одна inference-задача одновременно, выбранный OpenAI Whisper либо faster-whisper на NVIDIA CUDA/FP16 (по умолчанию OpenAI medium, без CPU fallback). Неверное аудио — 422, временная ошибка — 503. Логи не содержат аудио/текст/ключ.
 
 LLM: контракт уже задан [MOCK_LLM.md](MOCK_LLM.md): `POST /v1/process {mode:"diary"|"task_title",text}` → `{mode,text,model,mock}`. URL и внутренний ключ задаёт оператор сервера; клиент не может подменить URL. Мок явно помечает результат; реальная LLM подключается без изменения Android/desktop API.

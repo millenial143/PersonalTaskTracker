@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise dependencies using generated silence only; no transcription quality claim."""
+"""Check local HTTP/test tools and FFmpeg decoding; no model/GPU is loaded."""
 from importlib.metadata import version
 from pathlib import Path
 import subprocess
@@ -22,33 +22,28 @@ def check() -> None:
         if actual != expected:
             raise RuntimeError(f"{package}: expected {expected}, found {actual}")
         print(f"{package} {actual}")
-    import fastapi, uvicorn, httpx, pydantic, faster_whisper, ctranslate2, av, onnxruntime, tokenizers  # noqa: F401
+    import fastapi, uvicorn, httpx, pydantic, numpy, pytest  # noqa: F401
     print(f"Python {sys.version.split()[0]}; runtime imports passed")
 
 
 def smoke() -> None:
     import numpy as np
-    from faster_whisper import WhisperModel
-    from faster_whisper.audio import decode_audio
-
     started = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="asr-smoke-", dir=CACHE) as temporary:
+    with tempfile.TemporaryDirectory(prefix="audio-smoke-", dir=CACHE) as temporary:
         mp3 = Path(temporary) / "synthetic-silence.mp3"
+        decoded = Path(temporary) / "decoded.f32"
         subprocess.run([
             "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
             "-i", "anullsrc=r=16000:cl=mono", "-t", "1", "-c:a", "libmp3lame", str(mp3),
         ], check=True, timeout=30)
-        audio = decode_audio(str(mp3), sampling_rate=16000)
-        assert audio.dtype == np.float32 and 15000 <= len(audio) <= 17000
-        assert np.isfinite(audio).all()
-        model = WhisperModel(str(CACHE / "models/whisper-medium"), device="cpu",
-            compute_type="int8", cpu_threads=2, num_workers=1, local_files_only=True)
-        segments, info = model.transcribe(audio, language="ru", beam_size=1,
-            condition_on_previous_text=False, temperature=0, vad_filter=False)
-        count = len(list(segments))  # The generator must be consumed to run inference.
-        assert info.language == "ru" and info.duration > 0
-    print(f"Whisper medium CPU int8: decoded synthetic MP3 and completed inference in {time.monotonic()-started:.1f}s; segments={count}")
-    print("Silence is a dependency smoke fixture, not a recognition-quality test.")
+        subprocess.run([
+            "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(mp3),
+            "-ar", "16000", "-ac", "1", "-f", "f32le", str(decoded),
+        ], check=True, timeout=30)
+        audio = np.fromfile(decoded, dtype=np.float32)
+        assert 15000 <= len(audio) <= 17000 and np.isfinite(audio).all()
+    print(f"FFmpeg decoded synthetic MP3 in {time.monotonic()-started:.1f}s")
+    print("Whisper/GPU inference was not run. Deploy services/whisper and run its documented GPU check.")
 
 
 if __name__ == "__main__":
