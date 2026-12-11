@@ -6,3 +6,5 @@
 /mobile-key.json
 /server-data/
 /runtime.env
+/root-ca.crt
+*.pts-recording.json
