@@ -69,6 +69,7 @@ pub fn router(state: Shared) -> Router {
         .route("/docs/", get(documentation))
         .route("/openapi.json", get(openapi))
         .merge(protected)
+        .layer(middleware::from_fn(crate::request_log::log))
         .with_state(state)
 }
 async fn documentation() -> Html<&'static str> {

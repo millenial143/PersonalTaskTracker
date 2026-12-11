@@ -1,7 +1,10 @@
 use crate::{store, *};
 use futures_util::StreamExt;
 use rusqlite::{OptionalExtension, params};
-use std::time::Duration;
+use std::{
+    io::Write,
+    time::{Duration, Instant},
+};
 
 struct Job {
     id: String,
@@ -11,11 +14,12 @@ struct Job {
     stage: String,
     transcript: Option<String>,
     task_id: Option<String>,
+    attempts: i64,
 }
 fn claim(state: &State, asr_enabled: bool, llm_enabled: bool) -> Result<Option<Job>> {
     let mut db = state.lock()?;
     let tx = db.transaction()?;
-    let job=tx.query_row("SELECT id,kind,project_id,created_at,stage,transcript,task_id FROM recordings WHERE state IN ('accepted','transcribed') AND next_attempt<=?1 AND ((stage='asr' AND ?2) OR (stage='llm' AND ?3)) ORDER BY created_at,id LIMIT 1",params![chrono::Utc::now().timestamp(), asr_enabled, llm_enabled],|r|Ok(Job{id:r.get(0)?,kind:r.get(1)?,project:r.get(2)?,created:r.get(3)?,stage:r.get(4)?,transcript:r.get(5)?,task_id:r.get(6)?})).optional()?;
+    let job=tx.query_row("SELECT id,kind,project_id,created_at,stage,transcript,task_id,attempts FROM recordings WHERE state IN ('accepted','transcribed') AND next_attempt<=?1 AND ((stage='asr' AND ?2) OR (stage='llm' AND ?3)) ORDER BY created_at,id LIMIT 1",params![chrono::Utc::now().timestamp(), asr_enabled, llm_enabled],|r|Ok(Job{id:r.get(0)?,kind:r.get(1)?,project:r.get(2)?,created:r.get(3)?,stage:r.get(4)?,transcript:r.get(5)?,task_id:r.get(6)?,attempts:r.get(7)?})).optional()?;
     if let Some(j) = &job {
         tx.execute(
             "UPDATE recordings SET state=?1 WHERE id=?2",
@@ -112,41 +116,217 @@ fn failed(state: &State, job: &Job, error: Error) -> Result<()> {
     }
     saved.map(|_| ())
 }
-async fn model_response(response: reqwest::Response) -> Result<Value> {
+fn emit_request_log(event: Value) {
+    // Logging must not panic during Drop/unwind if stderr has been closed.
+    let _ = writeln!(std::io::stderr().lock(), "{event}");
+}
+
+/// One trace per actual model request. The guard emits a terminal event even if
+/// the async request is dropped while waiting for headers/body or parsing.
+struct ModelRequestLog {
+    request_id: uuid::Uuid,
+    recording_id: String,
+    stage: &'static str,
+    service: &'static str,
+    route: &'static str,
+    attempt: i64,
+    started: Instant,
+    status: Option<u16>,
+    finished: bool,
+}
+impl ModelRequestLog {
+    fn new(job: &Job) -> Self {
+        let asr = job.stage == "asr";
+        let log = Self {
+            request_id: uuid::Uuid::new_v4(),
+            recording_id: job.id.clone(),
+            stage: if asr { "asr" } else { "llm" },
+            service: if asr { "whisper" } else { "llm" },
+            route: if asr { "/v1/transcribe" } else { "/v1/process" },
+            attempt: job.attempts.max(0).saturating_add(1),
+            started: Instant::now(),
+            status: None,
+            finished: false,
+        };
+        emit_request_log(log.event("model_request_started"));
+        log
+    }
+    fn event(&self, event: &'static str) -> Value {
+        json!({
+            "timestamp": now(), "level": "info", "event": event,
+            "direction": "outgoing", "request_id": self.request_id,
+            "service": self.service, "method": "POST", "route": self.route,
+            "recording_id": self.recording_id, "stage": self.stage,
+            "attempt": self.attempt,
+        })
+    }
+    fn finished_event(
+        &self,
+        outcome: &'static str,
+        error_code: Option<&'static str>,
+        failure_kind: Option<&'static str>,
+    ) -> Value {
+        let mut event = self.event("model_request_finished");
+        event["level"] = json!(match outcome {
+            "success" => "info",
+            "cancelled" => "warning",
+            _ => "error",
+        });
+        event["duration_ms"] =
+            json!(self.started.elapsed().as_millis().min(u64::MAX as u128) as u64);
+        event["status"] = json!(self.status);
+        event["outcome"] = json!(outcome);
+        event["error_code"] = json!(error_code);
+        event["failure_kind"] = json!(failure_kind);
+        event
+    }
+    fn finish(
+        &mut self,
+        outcome: &'static str,
+        error_code: Option<&'static str>,
+        failure_kind: Option<&'static str>,
+    ) {
+        emit_request_log(self.finished_event(outcome, error_code, failure_kind));
+        self.finished = true;
+    }
+}
+impl Drop for ModelRequestLog {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.finish("cancelled", Some("REQUEST_CANCELLED"), Some("cancelled"));
+        }
+    }
+}
+
+struct ResponseFailure {
+    error: Error,
+    kind: &'static str,
+}
+impl ResponseFailure {
+    fn invalid(error: Error) -> Self {
+        Self {
+            error,
+            kind: "invalid_response",
+        }
+    }
+}
+async fn model_response(
+    response: reqwest::Response,
+    asr: bool,
+) -> std::result::Result<String, ResponseFailure> {
     let status = response.status();
     if !status.is_success() {
-        return Err(Error::new(
-            if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
-                StatusCode::SERVICE_UNAVAILABLE
-            } else {
-                StatusCode::UNPROCESSABLE_ENTITY
-            },
-            "MODEL_ERROR",
-            "Processing service rejected the request",
-        ));
+        return Err(ResponseFailure {
+            error: Error::new(
+                if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
+                    StatusCode::SERVICE_UNAVAILABLE
+                } else {
+                    StatusCode::UNPROCESSABLE_ENTITY
+                },
+                "MODEL_ERROR",
+                "Processing service rejected the request",
+            ),
+            kind: "http",
+        });
     }
     if response
         .content_length()
         .is_some_and(|n| n > TEXT_LIMIT as u64)
     {
-        return Err(Error::bad("Model response too large"));
+        return Err(ResponseFailure::invalid(Error::bad(
+            "Model response too large",
+        )));
     }
     let mut bytes = Vec::new();
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|_| {
-            Error::new(
+        let chunk = chunk.map_err(|error| ResponseFailure {
+            error: Error::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "MODEL_UNAVAILABLE",
                 "Processing response interrupted",
-            )
+            ),
+            kind: if error.is_timeout() {
+                "timeout"
+            } else {
+                "body"
+            },
         })?;
         if bytes.len() + chunk.len() > TEXT_LIMIT {
-            return Err(Error::bad("Model response too large"));
+            return Err(ResponseFailure::invalid(Error::bad(
+                "Model response too large",
+            )));
         }
         bytes.extend_from_slice(&chunk);
     }
-    Ok(serde_json::from_slice(&bytes)?)
+    let result: Value =
+        serde_json::from_slice(&bytes).map_err(|error| ResponseFailure::invalid(error.into()))?;
+    let text = result["text"].as_str().ok_or_else(|| {
+        ResponseFailure::invalid(Error::bad(if asr {
+            "Invalid speech response"
+        } else {
+            "Invalid text processing response"
+        }))
+    })?;
+    if text.trim().is_empty() {
+        return Err(ResponseFailure::invalid(if asr {
+            Error::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "EMPTY_TRANSCRIPT",
+                "Speech was not recognized",
+            )
+        } else {
+            Error::bad("Invalid text processing response")
+        }));
+    }
+    if text.len() > TEXT_LIMIT {
+        return Err(ResponseFailure::invalid(Error::bad(
+            "Transcript exceeds limit",
+        )));
+    }
+    Ok(text.to_owned())
+}
+async fn model_request(request: reqwest::RequestBuilder, job: &Job) -> Result<String> {
+    let mut log = ModelRequestLog::new(job);
+    let response = match request.send().await {
+        Ok(response) => response,
+        Err(error) => {
+            let kind = if error.is_timeout() {
+                "timeout"
+            } else if error.is_connect() {
+                "connect"
+            } else {
+                "request"
+            };
+            let asr = job.stage == "asr";
+            let error = Error::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                if asr {
+                    "ASR_UNAVAILABLE"
+                } else {
+                    "LLM_UNAVAILABLE"
+                },
+                if asr {
+                    "Speech service unavailable"
+                } else {
+                    "Text service unavailable"
+                },
+            );
+            log.finish("error", Some(error.code), Some(kind));
+            return Err(error);
+        }
+    };
+    log.status = Some(response.status().as_u16());
+    match model_response(response, job.stage == "asr").await {
+        Ok(text) => {
+            log.finish("success", None, None);
+            Ok(text)
+        }
+        Err(failure) => {
+            log.finish("error", Some(failure.error.code), Some(failure.kind));
+            Err(failure.error)
+        }
+    }
 }
 async fn process(
     state: &Shared,
@@ -157,37 +337,15 @@ async fn process(
     if job.stage == "asr" {
         let path = state.root.join("audio").join(format!("{}.mp3", job.id));
         let audio = store::safe_read(&path, AUDIO_LIMIT)?;
-        let response = client
+        let request = client
             .post(format!(
                 "{}/v1/transcribe",
                 models.asr_url.trim_end_matches('/')
             ))
             .bearer_auth(&models.asr_key)
             .header("Content-Type", "audio/mpeg")
-            .body(audio)
-            .send()
-            .await
-            .map_err(|_| {
-                Error::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "ASR_UNAVAILABLE",
-                    "Speech service unavailable",
-                )
-            })?;
-        let result = model_response(response).await?;
-        let text = result["text"]
-            .as_str()
-            .ok_or_else(|| Error::bad("Invalid speech response"))?;
-        if text.trim().is_empty() {
-            return Err(Error::new(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "EMPTY_TRANSCRIPT",
-                "Speech was not recognized",
-            ));
-        }
-        if text.len() > TEXT_LIMIT {
-            return Err(Error::bad("Transcript exceeds limit"));
-        }
+            .body(audio);
+        let text = model_request(request, job).await?;
         state.lock()?.execute("UPDATE recordings SET transcript=?1,state='transcribed',stage='llm',attempts=0,next_attempt=0,error=NULL WHERE id=?2",params![text,job.id])?;
         return Ok(());
     }
@@ -202,28 +360,15 @@ async fn process(
             "Transcript is saved but exceeds the current LLM/task limit",
         ));
     }
-    let response = client
+    let request = client
         .post(format!(
             "{}/v1/process",
             models.llm_url.trim_end_matches('/')
         ))
         .bearer_auth(&models.llm_key)
         .timeout(Duration::from_secs(120))
-        .json(&json!({"mode":if job.kind=="task"{"task_title"}else{"diary"},"text":text}))
-        .send()
-        .await
-        .map_err(|_| {
-            Error::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "LLM_UNAVAILABLE",
-                "Text service unavailable",
-            )
-        })?;
-    let result = model_response(response).await?;
-    let processed = result["text"]
-        .as_str()
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| Error::bad("Invalid text processing response"))?;
+        .json(&json!({"mode":if job.kind=="task"{"task_title"}else{"diary"},"text":text}));
+    let processed = model_request(request, job).await?;
     let mut db = state.lock()?;
     let tx = db.transaction()?;
     if job.kind == "task" {
@@ -259,7 +404,7 @@ async fn process(
                 &state.root,
                 &job.id,
                 "processed",
-                processed,
+                &processed,
                 &job.created,
             )?;
         }
@@ -318,6 +463,76 @@ mod tests {
             params![id, now(), if stage == "asr" { "accepted" } else { "transcribed" }, stage, if stage == "llm" { Some("saved transcript") } else { None }],
         ).unwrap();
         id
+    }
+
+    #[test]
+    fn model_request_events_correlate_attempt_status_and_exclude_payloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = State::open(dir.path().into(), None).unwrap();
+        for (stage, service, route) in [
+            ("asr", "whisper", "/v1/transcribe"),
+            ("llm", "llm", "/v1/process"),
+        ] {
+            let id = insert_job(&state, stage);
+            state
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE recordings SET attempts=7,transcript='private transcript' WHERE id=?1",
+                    [&id],
+                )
+                .unwrap();
+            let job = claim(&state, stage == "asr", stage == "llm")
+                .unwrap()
+                .unwrap();
+            let mut trace = ModelRequestLog::new(&job);
+            let start = trace.event("model_request_started");
+            uuid::Uuid::parse_str(start["request_id"].as_str().unwrap()).unwrap();
+            assert_eq!(start["recording_id"], id);
+            assert_eq!(start["attempt"], 8);
+            assert_eq!(start["service"], service);
+            assert_eq!(start["route"], route);
+            assert_eq!(start["stage"], stage);
+            assert_eq!(start["direction"], "outgoing");
+            assert_eq!(start["method"], "POST");
+            chrono::DateTime::parse_from_rfc3339(start["timestamp"].as_str().unwrap()).unwrap();
+            trace.status = Some(503);
+            let failed = trace.finished_event("error", Some("MODEL_ERROR"), Some("http"));
+            assert_eq!(failed["request_id"], start["request_id"]);
+            assert_eq!(failed["status"], 503);
+            assert_eq!(failed["outcome"], "error");
+            assert!(failed["duration_ms"].as_u64().is_some());
+            assert_eq!(failed["error_code"], "MODEL_ERROR");
+            assert_eq!(failed["failure_kind"], "http");
+            assert!(!failed.to_string().contains("private transcript"));
+            for private_field in ["url", "headers", "body", "text", "transcript", "key"] {
+                assert!(failed.get(private_field).is_none());
+            }
+            trace.status = Some(200);
+            let success = trace.finished_event("success", None, None);
+            assert_eq!(success["status"], 200);
+            assert!(success["error_code"].is_null());
+            assert!(success["failure_kind"].is_null());
+            trace.finish("success", None, None);
+            assert!(trace.finished);
+        }
+    }
+
+    #[test]
+    fn model_request_cancelled_before_headers_has_no_http_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = State::open(dir.path().into(), None).unwrap();
+        insert_job(&state, "asr");
+        let job = claim(&state, true, true).unwrap().unwrap();
+        let first = ModelRequestLog::new(&job);
+        let second = ModelRequestLog::new(&job);
+        assert_ne!(first.request_id, second.request_id);
+        let event = first.finished_event("cancelled", Some("REQUEST_CANCELLED"), Some("cancelled"));
+        assert_eq!(event["outcome"], "cancelled");
+        assert!(event["status"].is_null());
+        assert_eq!(event["attempt"], 1);
+        assert_eq!(event["failure_kind"], "cancelled");
+        // Both guards are dropped without finish: this also exercises Drop emission.
     }
 
     #[test]
