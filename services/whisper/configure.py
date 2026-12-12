@@ -23,6 +23,106 @@ def ask(label: str, default: str) -> str:
     return input(f"{label} [{default}]: ").strip() or default
 
 
+def ask_valid(label, default, validate):
+    """Retry only this field. EOF/Ctrl+C intentionally escape to main."""
+    while True:
+        try:
+            return validate(ask(label, str(default)))
+        except (ValueError, OSError, RuntimeError) as error:
+            print(f"Ошибка: {error}. Повторите ввод этого параметра.")
+
+
+def choice(value, options, label):
+    if value not in options:
+        raise ValueError(f"{label}: выберите {' / '.join(options)}")
+    return value
+
+
+def port(value, other=None):
+    try:
+        number = int(value)
+    except (ValueError, TypeError):
+        raise ValueError("Порт должен быть целым числом от 1 до 65535") from None
+    if not 1 <= number <= 65535 or number == other:
+        raise ValueError("HTTP/HTTPS-порты должны различаться и быть от 1 до 65535")
+    return number
+
+
+def bind_address(value):
+    try:
+        return str(ipaddress.ip_address(value))
+    except ValueError:
+        raise ValueError("IP интерфейса должен быть IPv4 или IPv6, например 0.0.0.0") from None
+
+
+def public_address(value):
+    value = server_address(value)
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        if value != "localhost" and "." in value:
+            return value
+    raise ValueError("Для public нужен публичный домен; для IP используйте internal")
+
+
+def gpu_device(value):
+    value = value.strip()
+    if value and not re.fullmatch(r"(?:[0-9]+|(?:GPU|MIG)-[A-Za-z0-9/-]{1,120})", value):
+        raise ValueError("GPU: индекс NVIDIA GPU либо GPU-/MIG-UUID")
+    return value
+
+
+def project_name(value):
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,50}", value):
+        raise ValueError("Имя Compose-проекта: строчные латинские буквы, цифры, дефис или подчёркивание")
+    return value
+
+
+def shared_directory(value, gpu_id, initialize_allowed=False, interactive=False):
+    from gpu_state import initialize, GpuState, GpuStateError
+    if not value or not Path(value).is_absolute() or any(char in str(value) for char in "\n\r$"):
+        raise ValueError("Для shared нужен абсолютный локальный --gpu-state-dir без переносов строк и $; одинаковый у Whisper и LLM")
+    directory = Path(value).resolve()
+    required = {"state.json", "transition.lock", "whisper.instance.lock", "llm.instance.lock", "whisper.worker.lock"}
+    try:
+        try:
+            entries = {item.name for item in directory.iterdir()}
+        except FileNotFoundError:
+            entries = set()
+        if not entries:
+            if not initialize_allowed and interactive:
+                print("Это новый каталог GPU. Инициализировать его можно только до первого запуска обоих сервисов.")
+                initialize_allowed = input("Для создания начального состояния GPU введите y: ").strip().lower() == "y"
+            if not initialize_allowed:
+                raise ValueError("Каталог GPU ещё не инициализирован. Выберите существующий общий каталог; для первой настройки используйте --init-gpu-state или подтвердите создание вводом y")
+            initialize(directory, gpu_id)
+        else:
+            missing = required - entries
+            if missing:
+                raise ValueError("В существующем каталоге GPU отсутствуют файлы: " + ", ".join(sorted(missing)) + ". Это не новая установка; автоматический сброс запрещён. Проверьте путь и восстановите исходный каталог после остановки сервисов")
+        for name in required:
+            path = directory / name
+            if path.is_symlink() or not path.is_file():
+                raise ValueError(f"GPU: {name} должен быть обычным файлом")
+            if not os.access(path, os.R_OK | os.W_OK):
+                raise PermissionError("GPU protocol file is not writable")
+        if not os.access(directory, os.R_OK | os.W_OK | os.X_OK):
+            raise PermissionError("GPU directory is not writable")
+        GpuState(directory, "whisper", gpu_id).snapshot()
+    except PermissionError:
+        raise ValueError("Нет прав чтения/записи каталога GPU или его файлов. Оба API должны работать с одним UID:GID пользователя конфигуратора; проверьте владельца и права, затем повторите этот путь. Права автоматически не меняются") from None
+    except GpuStateError as error:
+        cause = error
+        while cause.__cause__ is not None:
+            cause = cause.__cause__
+        if isinstance(cause, PermissionError):
+            raise ValueError("Нет доступа к файлам GPU. Проверьте владельца и права для одного UID:GID обоих API; затем повторите путь") from None
+        raise ValueError("Состояние GPU повреждено, несовместимо с выбранным GPU ID или изменилось во время проверки. Проверьте правильный общий каталог и GPU ID; состояние не сброшено. Инициализация не является восстановлением") from None
+    except OSError as error:
+        raise ValueError(f"Каталог GPU недоступен: {error.strerror or type(error).__name__}. Проверьте путь и права; состояние не сброшено") from None
+    return directory
+
+
 def server_address(value: str) -> str:
     value = value.strip()
     if value.startswith("[") and value.endswith("]"):
@@ -31,6 +131,8 @@ def server_address(value: str) -> str:
         ipaddress.ip_address(value)
         return value
     except ValueError:
+        if re.fullmatch(r"[0-9.]+", value):
+            raise ValueError("Некорректный IPv4-адрес") from None
         if len(value) > 253 or not all(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label) for label in value.split(".")):
             raise ValueError("Укажите домен или IP без протокола, пути и порта")
         return value.lower()
@@ -139,14 +241,14 @@ def configured_key(directory: Path) -> str | None:
     return None
 
 
-def configured_choice(directory: Path, name: str, choices: tuple[str, ...], default: str) -> str:
+def configured_choice(directory: Path, name: str, choices: tuple[str, ...], default: str, strict=True) -> str:
     path = directory / "runtime.env"
     value = default
     if path.is_file() and not path.is_symlink():
         for line in path.read_text().splitlines():
             if line.startswith(name + "="):
                 value = line.split("=", 1)[1]
-    if value not in choices:
+    if strict and value not in choices:
         raise ValueError(f"Сохранённое {name} не поддерживается; задайте новое значение явно")
     return value
 
@@ -175,66 +277,76 @@ def generate(args: argparse.Namespace) -> None:
         if not confirmed:
             print("Настройка отменена. Существующие файлы сохранены.")
             return
-    args.engine = getattr(args, "engine", None) or configured_choice(directory, "PTS_ASR_ENGINE", ENGINES, "openai")
-    args.model = getattr(args, "model", None) or configured_choice(directory, "PTS_ASR_MODEL", MODELS, "medium")
-    args.gpu_mode = getattr(args, "gpu_mode", None) or configured_choice(directory, "PTS_GPU_MODE", ("dedicated", "shared"), "dedicated")
+    args.engine = getattr(args, "engine", None) or configured_choice(directory, "PTS_ASR_ENGINE", ENGINES, "openai", strict=args.non_interactive)
+    args.model = getattr(args, "model", None) or configured_choice(directory, "PTS_ASR_MODEL", MODELS, "medium", strict=args.non_interactive)
+    args.gpu_mode = getattr(args, "gpu_mode", None) or configured_choice(directory, "PTS_GPU_MODE", ("dedicated", "shared"), "dedicated", strict=args.non_interactive)
     args.gpu_state_dir = getattr(args, "gpu_state_dir", None)
     if args.gpu_state_dir is None:
         previous = directory / "runtime.env"
         if previous.is_file():
             args.gpu_state_dir = next((line.split("=", 1)[1] for line in previous.read_text().splitlines() if line.startswith("PTS_GPU_HOST_STATE_DIR=")), None)
     if not args.non_interactive:
-        args.address = ask("Домен или IP машины Whisper", args.address)
-        args.bind = ask("IP интерфейса (0.0.0.0 для доступа с другой машины)", args.bind)
-        args.https_port = int(ask("HTTPS-порт", str(args.https_port)))
-        args.tls = ask("Сертификат: internal (IP/локальная сеть) или public (публичный домен)", args.tls)
-        args.engine = ask("Движок: openai (официальный Whisper) или faster (faster-whisper)", args.engine)
-        args.model = ask("Модель: tiny, base, small, medium или large-v3", args.model)
-        args.gpu_device = ask("ID NVIDIA GPU, пусто — первая доступная GPU", args.gpu_device)
-        args.gpu_mode = ask("Режим GPU: dedicated или shared с LLM на той же машине", args.gpu_mode)
-        if args.gpu_mode == "shared":
-            args.gpu_state_dir = ask("Общий абсолютный локальный каталог GPU (тот же у LLM)", args.gpu_state_dir or "/srv/pts/gpu0")
-    if args.engine not in ENGINES or args.model not in MODELS:
-        raise ValueError("Выберите движок openai/faster и модель tiny/base/small/medium/large-v3")
-    address = server_address(args.address)
-    try:
-        ipaddress.ip_address(args.bind)
-    except ValueError as error:
-        raise ValueError("--bind должен быть IP-адресом интерфейса") from error
-    if args.tls not in {"internal", "public"}:
-        raise ValueError("Режим TLS: internal или public")
-    if not all(1 <= port <= 65535 for port in (args.https_port, args.http_port)) or args.https_port == args.http_port:
-        raise ValueError("HTTP/HTTPS-порты должны различаться и быть от 1 до 65535")
-    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,50}", args.project):
-        raise ValueError("Имя Compose-проекта: строчные латинские буквы, цифры, дефис или подчёркивание")
-    if args.tls == "public":
-        try:
-            ipaddress.ip_address(address)
-        except ValueError:
-            if address == "localhost" or "." not in address:
-                raise ValueError("Для public-режима нужен публичный домен")
+        args.address = ask_valid("Домен или IP машины Whisper", args.address, server_address)
+        args.bind = ask_valid("IP интерфейса (0.0.0.0 для доступа с другой машины)", args.bind, bind_address)
+        args.https_port = ask_valid("HTTPS-порт", args.https_port, port)
+        args.tls = ask_valid("Сертификат: internal (IP/локальная сеть) или public (публичный домен)", args.tls,
+                             lambda value: choice(value, ("internal", "public"), "TLS"))
+        if args.tls == "public":
+            try:
+                args.address = public_address(args.address)
+            except ValueError as error:
+                print(f"Ошибка: {error}")
+                args.address = ask_valid("Публичный домен машины Whisper", args.address, public_address)
+            args.http_port = ask_valid("HTTP-порт для public/ACME", args.http_port, lambda value: port(value, args.https_port))
         else:
-            raise ValueError("Для IP используйте internal; public-режиму нужен домен")
-    device = args.gpu_device.strip()
-    if device and not re.fullmatch(r"(?:[0-9]+|(?:GPU|MIG)-[A-Za-z0-9/-]{1,120})", device):
-        raise ValueError("--gpu-device: индекс NVIDIA GPU либо GPU-/MIG-UUID")
-    if args.gpu_mode not in ("dedicated", "shared"):
-        raise ValueError("Режим GPU: dedicated или shared")
+            try:
+                args.http_port = port(args.http_port, args.https_port)
+            except ValueError as error:
+                print(f"Ошибка: {error}")
+                args.http_port = ask_valid("HTTP-порт", args.http_port, lambda value: port(value, args.https_port))
+        args.engine = ask_valid("Движок: openai (официальный Whisper) или faster (faster-whisper)", args.engine,
+                                lambda value: choice(value, ENGINES, "Движок"))
+        args.model = ask_valid("Модель: tiny, base, small, medium или large-v3", args.model,
+                               lambda value: choice(value, MODELS, "Модель"))
+        args.gpu_device = ask_valid("ID NVIDIA GPU, пусто — первая доступная GPU", args.gpu_device, gpu_device)
+        args.gpu_mode = ask_valid("Режим GPU: dedicated или shared с LLM на той же машине", args.gpu_mode,
+                                  lambda value: choice(value, ("dedicated", "shared"), "Режим GPU"))
+        try:
+            project_name(args.project)
+        except ValueError as error:
+            print(f"Ошибка: {error}")
+            args.project = ask_valid("Имя Compose-проекта", args.project, project_name)
+    choice(args.engine, ENGINES, "Движок")
+    choice(args.model, MODELS, "Модель")
+    address = server_address(args.address)
+    args.bind = bind_address(args.bind)
+    choice(args.tls, ("internal", "public"), "TLS")
+    args.https_port = port(args.https_port)
+    args.http_port = port(args.http_port, args.https_port)
+    project_name(args.project)
+    if args.tls == "public":
+        address = public_address(address)
+    device = gpu_device(args.gpu_device)
+    choice(args.gpu_mode, ("dedicated", "shared"), "Режим GPU")
     state_directory = None
     if args.gpu_mode == "shared":
-        if not args.gpu_state_dir or not Path(args.gpu_state_dir).is_absolute() or any(char in str(args.gpu_state_dir) for char in "\n\r$"):
-            raise ValueError("Для shared нужен абсолютный локальный --gpu-state-dir без переносов строк и $; одинаковый у Whisper и LLM")
-        state_directory = Path(args.gpu_state_dir).resolve()
-        from gpu_state import initialize, GpuState
-        if getattr(args, "init_gpu_state", False):
-            initialize(state_directory, device or "0")
+        validate_state = lambda value: shared_directory(value, device or "0", getattr(args, "init_gpu_state", False), not args.non_interactive)
+        if args.non_interactive:
+            state_directory = validate_state(args.gpu_state_dir)
         else:
-            # Missing/corrupt state never silently becomes free on regeneration.
-            GpuState(state_directory, "whisper", device or "0").snapshot()
+            state_directory = ask_valid("Общий абсолютный локальный каталог GPU (тот же у LLM)", args.gpu_state_dir or "/srv/pts/gpu0", validate_state)
     supplied_key = os.environ.get("PTS_ASR_KEY", os.environ.get("LTT_ASR_KEY"))
-    if supplied_key is None and not args.non_interactive:
-        supplied_key = getpass.getpass("Ключ Whisper (пусто — сохранить существующий или сгенерировать): ") or None
-    key = token(supplied_key) if supplied_key is not None else (configured_key(directory) or secrets.token_urlsafe(32))
+    while True:
+        try:
+            if supplied_key is None and not args.non_interactive:
+                supplied_key = getpass.getpass("Ключ Whisper (пусто — сохранить существующий или сгенерировать): ") or None
+            key = token(supplied_key) if supplied_key is not None else (configured_key(directory) or secrets.token_urlsafe(32))
+            break
+        except ValueError as error:
+            if args.non_interactive:
+                raise
+            print(f"Ошибка: {error}. Повторите ввод ключа.")
+            supplied_key = None
     reservation = {"driver": "nvidia", "capabilities": ["gpu"]}
     if device:
         reservation["device_ids"] = [device]
@@ -313,6 +425,9 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, RuntimeError, OSError, EOFError, KeyboardInterrupt) as error:
+    except (EOFError, KeyboardInterrupt):
+        print("\nНастройка отменена. Файлы конфигурации не изменены.", file=sys.stderr)
+        raise SystemExit(1)
+    except (ValueError, RuntimeError, OSError) as error:
         print(f"Ошибка настройки: {error}", file=sys.stderr)
         raise SystemExit(1)

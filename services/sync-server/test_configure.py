@@ -53,6 +53,58 @@ class ConfigureTests(unittest.TestCase):
                 self.generate(self.args(**settings))
             self.assertFalse((self.root / "runtime.env").exists())
 
+    def test_interactive_invalid_fields_retry_locally_without_replaying_answers(self):
+        ca = self.ca_file("valid.crt")
+        bad_ca = self.root / "invalid.crt"
+        bad_ca.write_text("not a certificate")
+        answers = [
+            "https://bad-address", "192.168.1.50",  # address
+            "bad-ip", "0.0.0.0",                 # bind
+            "not-int", "70000", "18000",        # HTTPS port
+            "bad-tls", "internal",                # TLS
+            "ftp://bad", "https://asr.example",   # ASR origin
+            "invalid", "https://llm.example",    # LLM origin
+            "auto", "v2", "bad-gpu", "shared", "NaN", "0", "1900",
+            str(bad_ca), str(self.root / "missing.crt"), str(ca), # correct only invalid ASR CA
+            "",                                     # LLM uses system CA
+        ]
+        with patch("builtins.input", side_effect=answers) as prompts, patch.object(CONFIGURE.getpass, "getpass", side_effect=["bad secret", "asr-key", "", "llm-key"]) as keys:
+            output = self.generate(self.args(non_interactive=False))
+        self.assertEqual(prompts.call_count, len(answers))
+        self.assertEqual(keys.call_count, 4)
+        self.assertNotIn("bad secret", output)
+        self.assertNotIn("asr-key", output)
+        self.assertIn("Некорректное значение", output)
+        env = (self.root / "runtime.env").read_text()
+        for entry in ("PTS_ASR_URL=https://asr.example", "PTS_LLM_URL=https://llm.example", "PTS_LLM_PROTOCOL=v2", "PTS_GPU_MODE=shared", "PTS_LLM_TIMEOUT_SECONDS=1900"):
+            self.assertIn(entry + "\n", env)
+        self.assertEqual((self.root / "asr-ca.pem").read_bytes(), ca.read_bytes())
+
+    def test_interactive_public_address_port_collision_and_optional_ca_correction(self):
+        answers = ["", "", "18080", "18000", "public", "localhost", "sync.example.com", "", "https://llm.example", "", "", "", "missing.pem", ""]
+        with patch("builtins.input", side_effect=answers), patch.object(CONFIGURE.getpass, "getpass", return_value="key"):
+            self.generate(self.args(non_interactive=False))
+        self.assertFalse((self.root / "llm-ca.pem").exists())
+        self.assertIn("sync.example.com", (self.root / "Caddyfile").read_text())
+
+    def test_non_interactive_invalid_input_never_prompts_or_writes(self):
+        with patch("builtins.input", side_effect=AssertionError("must not prompt")), patch.object(CONFIGURE.getpass, "getpass", side_effect=AssertionError("must not prompt")):
+            for values in ({"bind": "bad"}, {"https_port": 0}, {"tls": "bad"}, {"asr_url": "ftp://bad"}, {"llm_timeout_seconds": -1}):
+                with self.subTest(values=values), self.assertRaises(ValueError):
+                    self.generate(self.args(**values))
+        self.assertFalse((self.root / "runtime.env").exists())
+
+    def test_interactive_eof_interrupt_and_publish_failure_are_not_retried(self):
+        for error in (EOFError(), KeyboardInterrupt()):
+            with patch("builtins.input", side_effect=error) as prompt, self.assertRaises(type(error)):
+                self.generate(self.args(non_interactive=False))
+            self.assertEqual(prompt.call_count, 1)
+        with patch("builtins.input", return_value="") as prompt, patch.object(CONFIGURE, "publish_configuration", side_effect=OSError("publication failed")) as publish, self.assertRaises(OSError):
+            self.generate(self.args(non_interactive=False))
+        self.assertEqual(prompt.call_count, 6)
+        publish.assert_called_once()
+        self.assertFalse((self.root / "runtime.env").exists())
+
     def test_cli_defaults_to_https_port_18000(self):
         script = self.root / "configure.py"
         shutil.copyfile(Path(__file__).with_name("configure.py"), script)

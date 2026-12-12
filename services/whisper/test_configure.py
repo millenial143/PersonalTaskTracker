@@ -197,11 +197,124 @@ class ConfigureTests(unittest.TestCase):
         self.assertIn("PTS_GPU_MODE=shared", (self.root / "runtime.env").read_text())
 
     def test_shared_state_needs_explicit_initialization(self):
-        with self.assertRaises((OSError, RuntimeError)):
+        with self.assertRaisesRegex(ValueError, "ещё не инициализирован"):
             self.generate(self.args(gpu_mode="shared", gpu_state_dir=str(self.root / "missing")))
         self.assertFalse((self.root / "compose.yaml").exists())
         with self.assertRaises(ValueError):
             self.generate(self.args(gpu_mode="shared", gpu_state_dir="relative", init_gpu_state=True))
+
+    def test_interactive_retries_only_invalid_fields_and_hidden_key(self):
+        answers = ["https://bad", "192.168.1.55", "bad-ip", "0.0.0.0", "NaN", "70000", "18002",
+                   "bad-tls", "internal", "bad-engine", "faster", "bad-model", "small", "0,1", "0", "bad-mode", "dedicated"]
+        with patch("builtins.input", side_effect=answers) as prompts, patch.object(CONFIGURE.getpass, "getpass", side_effect=["bad secret", "valid-secret"]):
+            output = self.generate(self.args(non_interactive=False))
+        compose = json.loads((self.root / "compose.yaml").read_text())
+        self.assertEqual(compose["services"]["caddy"]["ports"], ["0.0.0.0:18002:443"])
+        self.assertIn("192.168.1.55:443", (self.root / "Caddyfile").read_text())
+        self.assertIn("PTS_ASR_ENGINE=faster\nPTS_ASR_MODEL=small", (self.root / "runtime.env").read_text())
+        self.assertEqual(CONFIGURE.configured_key(self.root), "valid-secret")
+        self.assertEqual(len(prompts.call_args_list), len(answers))
+        self.assertNotIn("bad secret", output)
+        self.assertNotIn("valid-secret", output)
+
+    def test_interactive_public_domain_and_http_port_retry(self):
+        answers = ["", "", "", "public", "localhost", "asr.example.com", "18001", "not-port", "80", "", "", "", ""]
+        with patch("builtins.input", side_effect=answers), patch.object(CONFIGURE.getpass, "getpass", return_value=""):
+            self.generate(self.args(non_interactive=False))
+        compose = json.loads((self.root / "compose.yaml").read_text())
+        self.assertIn("0.0.0.0:80:80", compose["services"]["caddy"]["ports"])
+        self.assertIn("asr.example.com", (self.root / "Caddyfile").read_text())
+
+    def test_interactive_new_gpu_directory_offers_explicit_initialization(self):
+        state = self.root / "gpu"
+        answers = ["", "", "", "", "", "", "", "shared", "relative", str(state), "y"]
+        with patch("builtins.input", side_effect=answers), patch.object(CONFIGURE.getpass, "getpass", return_value=""):
+            output = self.generate(self.args(non_interactive=False))
+        self.assertIn("Это новый каталог GPU", output)
+        self.assertEqual(json.loads((state / "state.json").read_text())["owner"], "free")
+        self.assertIn("PTS_GPU_MODE=shared", (self.root / "runtime.env").read_text())
+
+    def test_declined_init_then_valid_existing_path_keeps_answers(self):
+        from gpu_state import initialize
+        valid = self.root / "valid"; initialize(valid)
+        fresh = self.root / "fresh"
+        answers = ["", "", "", "", "", "", "", "shared", str(fresh), "n", str(valid)]
+        with patch("builtins.input", side_effect=answers), patch.object(CONFIGURE.getpass, "getpass", return_value=""):
+            self.generate(self.args(non_interactive=False))
+        self.assertFalse(fresh.exists())
+        self.assertIn(str(valid), (self.root / "runtime.env").read_text())
+
+    def test_missing_corrupt_or_unwritable_existing_state_never_reset(self):
+        from gpu_state import initialize
+        state = self.root / "gpu"; initialize(state)
+        original = (state / "state.json").read_bytes()
+        (state / "whisper.instance.lock").unlink()
+        with self.assertRaisesRegex(ValueError, "отсутствуют файлы"):
+            CONFIGURE.shared_directory(str(state), "0", initialize_allowed=True)
+        self.assertEqual((state / "state.json").read_bytes(), original)
+        self.assertFalse((state / "whisper.instance.lock").exists())
+        (state / "whisper.instance.lock").touch()
+        (state / "state.json").write_text("corrupt")
+        with self.assertRaisesRegex(ValueError, "повреждено"):
+            CONFIGURE.shared_directory(str(state), "0", initialize_allowed=True)
+        self.assertEqual((state / "state.json").read_text(), "corrupt")
+        (state / "state.json").write_bytes(original)
+        with patch.object(CONFIGURE.os, "access", return_value=False), self.assertRaisesRegex(ValueError, "UID:GID"):
+            CONFIGURE.shared_directory(str(state), "0")
+        self.assertEqual((state / "state.json").read_bytes(), original)
+
+    def test_interactive_bad_state_retries_path_without_reset(self):
+        from gpu_state import initialize
+        bad = self.root / "bad"; initialize(bad)
+        good = self.root / "good"; initialize(good)
+        (bad / "state.json").write_text("corrupt")
+        answers = ["", "", "", "", "", "", "", "shared", str(bad), str(good)]
+        with patch("builtins.input", side_effect=answers), patch.object(CONFIGURE.getpass, "getpass", return_value=""):
+            output = self.generate(self.args(non_interactive=False))
+        self.assertIn("повреждено", output)
+        self.assertEqual((bad / "state.json").read_text(), "corrupt")
+        self.assertIn(str(good), (self.root / "runtime.env").read_text())
+
+    def test_eof_and_interrupt_escape_prompt_without_configuration_changes(self):
+        for exception in (EOFError, KeyboardInterrupt):
+            with patch("builtins.input", side_effect=["bad-address/", exception]), self.assertRaises(exception):
+                self.generate(self.args(non_interactive=False))
+            self.assertFalse((self.root / "compose.yaml").exists())
+
+    def test_invalid_saved_selection_can_be_corrected_interactively(self):
+        (self.root / "runtime.env").write_text("PTS_ASR_ENGINE=bad\nPTS_ASR_MODEL=bad\nPTS_GPU_MODE=bad\n")
+        answers = ["y", "", "", "", "", "openai", "medium", "", "dedicated"]
+        with patch("builtins.input", side_effect=answers), patch.object(CONFIGURE.getpass, "getpass", return_value=""):
+            self.generate(self.args(non_interactive=False))
+        self.assertIn("PTS_ASR_ENGINE=openai", (self.root / "runtime.env").read_text())
+
+    def test_invalid_numeric_ip_and_noninteractive_missing_state_are_explained(self):
+        with self.assertRaisesRegex(ValueError, "IPv4"):
+            CONFIGURE.server_address("999.999.999.999")
+        script = self.root / "configure.py"
+        shutil.copyfile(Path(__file__).with_name("configure.py"), script)
+        shutil.copyfile(Path(__file__).with_name("gpu_state.py"), self.root / "gpu_state.py")
+        result = subprocess.run([sys.executable, str(script), "--non-interactive", "--gpu-mode", "shared",
+                                 "--gpu-state-dir", str(self.root / "fresh")], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("--init-gpu-state", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertFalse((self.root / "fresh").exists())
+        self.assertFalse((self.root / "compose.yaml").exists())
+
+    def test_partial_failed_initialization_is_retained_and_never_retried_as_new(self):
+        import gpu_state
+        state = self.root / "partial"
+        def fail(directory, _gpu_id):
+            directory.mkdir()
+            (directory / "transition.lock").touch()
+            raise PermissionError("synthetic failure")
+        with patch.object(gpu_state, "initialize", side_effect=fail), self.assertRaisesRegex(ValueError, "прав"):
+            CONFIGURE.shared_directory(str(state), "0", initialize_allowed=True)
+        self.assertTrue((state / "transition.lock").exists())
+        with patch.object(gpu_state, "initialize") as initializer, self.assertRaisesRegex(ValueError, "отсутствуют файлы"):
+            CONFIGURE.shared_directory(str(state), "0", initialize_allowed=True)
+        initializer.assert_not_called()
 
     def test_overwrite_requires_exact_y_even_non_interactive(self):
         self.generate(self.args())

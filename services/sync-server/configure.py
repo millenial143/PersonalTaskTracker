@@ -23,6 +23,61 @@ def ask(label: str, default: str) -> str:
     return input(f"{label} [{default}]: ").strip() or default
 
 
+def validated_input(label, default, validate, *, prompt=True, secret=False, allow_empty=False):
+    """Retry only validation, never deployment writes; EOF/interrupt propagate."""
+    while True:
+        value = default
+        if prompt:
+            value = getpass.getpass(label + ": ") if secret else (input(label + ": ").strip() if allow_empty else ask(label, str(default)))
+        try:
+            return validate(value)
+        except (ValueError, OSError):
+            # Never include rejected values or exception text (keys/URL credentials).
+            print(f"Некорректное значение: {label}. Повторите ввод.")
+            prompt = True
+
+
+def choice(value, options):
+    if value not in options:
+        raise ValueError("Недопустимый вариант")
+    return value
+
+
+def positive_integer(value, maximum=None):
+    try:
+        number = int(value)
+    except (ValueError, TypeError) as error:
+        raise ValueError("Требуется целое число") from error
+    if number < 1 or (maximum is not None and number > maximum):
+        raise ValueError("Число вне допустимого диапазона")
+    return number
+
+
+def public_address(value):
+    value = server_address(value)
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        if value != "localhost":
+            return value
+    raise ValueError("Для public требуется публичный домен")
+
+
+def read_ca(source, label):
+    source = Path(source)
+    details = source.lstat()
+    if not stat.S_ISREG(details.st_mode) or details.st_size > 65536:
+        raise ValueError(f"CA {label} должен быть обычным PEM-файлом не более 64 KiB")
+    ca = source.read_bytes()
+    if not ca or b"-----BEGIN CERTIFICATE-----" not in ca:
+        raise ValueError(f"Файл CA {label} не содержит PEM-сертификат")
+    try:
+        ssl.create_default_context(cadata=ca.decode("ascii"))
+    except (UnicodeDecodeError, ssl.SSLError) as error:
+        raise ValueError(f"Некорректный PEM-сертификат CA {label}") from error
+    return ca
+
+
 def origin(value: str, allow_http: bool) -> str:
     value = value.strip().rstrip("/")
     url = urllib.parse.urlsplit(value)
@@ -166,47 +221,47 @@ def generate(args: argparse.Namespace) -> None:
     args.llm_protocol = getattr(args, "llm_protocol", None) or "legacy_v1"
     args.llm_timeout_seconds = getattr(args, "llm_timeout_seconds", 1800)
     args.gpu_mode = getattr(args, "gpu_mode", "dedicated")
-    if not args.non_interactive:
-        args.address = ask("Домен или IP сервера", args.address)
-        args.bind = ask("IP интерфейса для входящих соединений", args.bind)
-        args.https_port = int(ask("HTTPS-порт", str(args.https_port)))
-        args.tls = ask("Сертификат: internal (IP/локальная сеть) или public (публичный домен)", args.tls)
-        args.asr_url = ask("Whisper URL, пусто — без распознавания", args.asr_url)
-        args.llm_url = ask("LLM URL, пусто — без обработки текста", args.llm_url)
-    if not args.non_interactive and args.llm_url.strip():
-        args.llm_protocol = ask("Протокол LLM: v2 (новый сервер) или legacy_v1", args.llm_protocol)
-        args.gpu_mode = ask("GPU Whisper и LLM: shared (одна GPU) или dedicated", args.gpu_mode)
-        args.llm_timeout_seconds = int(ask("Таймаут LLM, секунд", str(args.llm_timeout_seconds)))
-    if args.llm_protocol not in {"legacy_v1", "v2"} or args.gpu_mode not in {"shared", "dedicated"} or args.llm_timeout_seconds <= 0:
-        raise ValueError("Некорректный протокол, режим GPU или таймаут LLM")
+    def field(name, label, validate, prompt=False):
+        value = getattr(args, name)
+        result = validate(value) if args.non_interactive else validated_input(label, value, validate, prompt=prompt)
+        setattr(args, name, result)
+        return result
+
+    address = field("address", "Домен или IP сервера", server_address, True)
+    field("bind", "IP интерфейса для входящих соединений", lambda value: str(ipaddress.ip_address(value)), True)
+    # Repair an invalid non-prompted HTTP argument before checking port collisions.
+    field("http_port", "HTTP-порт (1–65535)", lambda value: positive_integer(value, 65535))
+    def https_port(value):
+        value = positive_integer(value, 65535)
+        if value == args.http_port:
+            raise ValueError("HTTP и HTTPS должны использовать разные порты")
+        return value
+    field("https_port", "HTTPS-порт (1–65535, отличается от HTTP)", https_port, True)
+    field("tls", "Сертификат: internal (IP/локальная сеть) или public (публичный домен)", lambda value: choice(value, ("internal", "public")), True)
+    if args.tls == "public":
+        address = field("address", "Публичный домен для сертификата (не IP/localhost)", public_address)
+    def project_name(value):
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,50}", value):
+            raise ValueError("Имя Compose-проекта: строчные латинские буквы, цифры, дефис или подчёркивание")
+        return value
+    field("project", "Имя Compose-проекта", project_name)
+    field("asr_url", "Whisper URL, пусто — без распознавания", lambda value: origin(value, args.allow_processing_http) if value.strip() else "", True)
+    field("llm_url", "LLM URL, пусто — без обработки текста", lambda value: origin(value, args.allow_processing_http) if value.strip() else "", True)
+    field("llm_protocol", "Протокол LLM: v2 (новый сервер) или legacy_v1", lambda value: choice(value, ("legacy_v1", "v2")), bool(args.llm_url))
+    field("gpu_mode", "GPU Whisper и LLM: shared (одна GPU) или dedicated", lambda value: choice(value, ("shared", "dedicated")), bool(args.llm_url))
+    field("llm_timeout_seconds", "Таймаут LLM, секунд (целое > 0)", positive_integer, bool(args.llm_url))
     for stage, label in (("asr", "Whisper"), ("llm", "LLM")):
         if not hasattr(args, f"{stage}_ca"):
             setattr(args, f"{stage}_ca", None)
         if (not args.non_interactive and getattr(args, f"{stage}_url").strip()
                 and getattr(args, f"{stage}_ca") is None and not getattr(args, "processing_ca", None)):
-            value = input(f"Публичный CA {label} на компьютере (пусто — системные CA; подключится автоматически): ").strip()
-            setattr(args, f"{stage}_ca", Path(value) if value else "")
-    address = server_address(args.address)
-    try:
-        ipaddress.ip_address(args.bind)
-    except ValueError as error:
-        raise ValueError("--bind должен быть IP-адресом интерфейса") from error
-    if args.tls not in {"internal", "public"}:
-        raise ValueError("Режим TLS: internal или public")
-    if not all(1 <= port <= 65535 for port in (args.https_port, args.http_port)):
-        raise ValueError("Порты должны быть от 1 до 65535")
-    if args.https_port == args.http_port:
-        raise ValueError("HTTP и HTTPS должны использовать разные порты")
-    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,50}", args.project):
-        raise ValueError("Имя Compose-проекта: строчные латинские буквы, цифры, дефис или подчёркивание")
-    if args.tls == "public":
-        try:
-            ipaddress.ip_address(address)
-        except ValueError:
-            if address == "localhost":
-                raise ValueError("Для публичного сертификата нужен публичный домен")
-        else:
-            raise ValueError("В public-режиме укажите публичный домен; для IP используйте internal")
+            def ca_source(value):
+                if value:
+                    read_ca(value, label)
+                    return Path(value)
+                return ""
+            source = validated_input(f"Публичный CA {label} на компьютере (пусто — системные CA; подключится автоматически)", "", ca_source, allow_empty=True)
+            setattr(args, f"{stage}_ca", source)
     args.asr_url = args.asr_url.strip()
     args.llm_url = args.llm_url.strip()
     asr_key = llm_key = ""
@@ -215,14 +270,14 @@ def generate(args: argparse.Namespace) -> None:
         if args.non_interactive:
             asr_key = processing_key("PTS_ASR_KEY")
         else:
-            asr_key = getpass.getpass("Ключ Whisper (ввод скрыт): ")
+            asr_key = validated_input("Ключ Whisper (ввод скрыт)", "", token, secret=True)
         asr_key = token(asr_key)
     if args.llm_url:
         args.llm_url = origin(args.llm_url, args.allow_processing_http)
         if args.non_interactive:
             llm_key = processing_key("PTS_LLM_KEY")
         else:
-            llm_key = getpass.getpass("Ключ LLM (ввод скрыт): ")
+            llm_key = validated_input("Ключ LLM (ввод скрыт)", "", token, secret=True)
         llm_key = token(llm_key)
     legacy_ca = getattr(args, "processing_ca", None)
     if legacy_ca and not (args.asr_url or args.llm_url):
@@ -235,18 +290,14 @@ def generate(args: argparse.Namespace) -> None:
             raise ValueError(f"CA {label} нужен только при подключённом сервисе")
         if not source or not getattr(args, f"{stage}_url"):
             continue
-        source = Path(source)
-        details = source.lstat()
-        if not stat.S_ISREG(details.st_mode) or details.st_size > 65536:
-            raise ValueError(f"CA {label} должен быть обычным PEM-файлом не более 64 KiB")
-        ca = source.read_bytes()
-        if not ca or b"-----BEGIN CERTIFICATE-----" not in ca:
-            raise ValueError(f"Файл CA {label} не содержит PEM-сертификат")
-        try:
-            ssl.create_default_context(cadata=ca.decode("ascii"))
-        except (UnicodeDecodeError, ssl.SSLError) as error:
-            raise ValueError(f"Некорректный PEM-сертификат CA {label}") from error
-        certificates[stage] = ca
+        if args.non_interactive:
+            certificates[stage] = read_ca(source, label)
+        else:
+            def certificate(value):
+                return read_ca(value, label) if value else None
+            ca = validated_input(f"Публичный CA {label}: путь к PEM (пусто — системные CA)", source, certificate, prompt=False, allow_empty=True)
+            if ca is not None:
+                certificates[stage] = ca
     names = ["compose.yaml", ".env", "runtime.env", "Caddyfile"]
     names.extend(f"{stage}-ca.pem" for stage in certificates)
     existing = set()

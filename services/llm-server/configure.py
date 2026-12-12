@@ -23,6 +23,111 @@ def ask(label: str, default: str) -> str:
     return input(f"{label} [{default}]: ").strip() or default
 
 
+def ask_valid(label, default, validator):
+    while True:
+        value = ask(label, str(default))
+        try:
+            return validator(value)
+        except (ValueError, OSError) as error:
+            print(f"Некорректное значение: {error}. Повторите ввод.")
+
+
+def number(value, lower, upper=None):
+    try:
+        result = int(value)
+    except ValueError:
+        raise ValueError("нужно целое число") from None
+    if result < lower or (upper is not None and result > upper):
+        raise ValueError(f"допустимо {lower}–{upper}" if upper is not None else f"минимум {lower}")
+    return result
+
+
+def matches(value, pattern, message):
+    if not re.fullmatch(pattern, value):
+        raise ValueError(message)
+    return value
+
+
+def choice(value, options):
+    if value not in options:
+        raise ValueError("выберите " + "/".join(options))
+    return value
+
+
+def absolute_directory(value):
+    path = Path(value)
+    if not path.is_absolute() or any(c in value for c in "\r\n$"):
+        raise ValueError("нужен абсолютный путь без переводов строк и $")
+    return path
+
+
+def models_directory(value):
+    if value in ("", "-"):
+        return ""
+    path = absolute_directory(value)
+    if not all((path/sub).is_dir() and any((path/sub).iterdir()) for sub in ("blobs", "manifests")):
+        raise ValueError("нужна папка моделей с непустыми blobs и manifests")
+    return str(path)
+
+
+def tls_mode(value, address):
+    choice(value, ("internal", "public"))
+    if value == "public":
+        try:
+            ipaddress.ip_address(address)
+        except ValueError:
+            if address == "localhost" or "." not in address:
+                raise ValueError("public требует публичный домен; для локального адреса выберите internal")
+        else:
+            raise ValueError("для IP выберите internal")
+    return value
+
+
+def shared_gpu_directory(args):
+    from gpu_state import initialize, GpuState, GpuStateInvalid
+    protocol = ("state.json", "transition.lock", "llm.instance.lock", "whisper.instance.lock", "whisper.worker.lock")
+    while True:
+        try:
+            gpu = absolute_directory(args.gpu_directory)
+            fresh = not any(os.path.lexists(gpu/name) for name in protocol)
+            if gpu.exists() and not gpu.is_dir():
+                raise ValueError("путь GPU указывает на файл, нужен каталог")
+            if gpu.exists() and not os.access(gpu, os.R_OK | os.W_OK | os.X_OK):
+                raise PermissionError("нет доступа на чтение и запись каталога GPU")
+            if fresh and gpu.exists() and any(gpu.iterdir()):
+                raise ValueError("каталог GPU не пуст, но не содержит протокол; для первой инициализации выберите отдельный пустой каталог")
+            if not fresh:
+                missing = [name for name in protocol if not os.path.lexists(gpu/name)]
+                if missing:
+                    raise ValueError("неполное существующее состояние GPU: отсутствуют " + ", ".join(missing) + "; автоматическое восстановление запрещено")
+                if any((gpu/name).is_symlink() or not (gpu/name).is_file() for name in protocol):
+                    raise ValueError("state.json и lock-файлы GPU должны быть обычными файлами, не symlink или каталогами")
+                if not all(os.access(gpu/name, os.R_OK | (os.W_OK if name != "state.json" else 0)) for name in protocol):
+                    raise PermissionError("нет доступа к state.json или стабильным lock-файлам GPU")
+            initialize_requested = args.init_gpu_state
+            if fresh and not args.non_interactive and not initialize_requested:
+                initialize_requested = input("Каталог GPU ещё не инициализирован. Обработчики должны быть остановлены. Создать состояние? Введите y: ").strip().lower() == "y"
+                if not initialize_requested:
+                    raise ValueError("инициализация отменена; укажите уже настроенный общий каталог или другой новый путь")
+            if initialize_requested:
+                initialize(gpu, args.gpu_device)
+            else:
+                if fresh:
+                    raise ValueError("новый каталог GPU ещё не инициализирован; выполните первую настройку с --init-gpu-state")
+                GpuState(gpu, "llm", args.gpu_device).snapshot()
+            return gpu
+        except (ValueError, OSError, RuntimeError) as error:
+            if isinstance(error, GpuStateInvalid):
+                error = ValueError("state.json повреждён или несовместим с выбранным GPU ID; проверьте исходное общее хранилище, не сбрасывайте его")
+            message = (f"Каталог GPU недоступен или его состояние некорректно: {error}. "
+                       "Укажите тот же каталог и GPU ID, что у Whisper, с доступом текущему пользователю. "
+                       "Для нового каталога используйте --init-gpu-state; существующие state.json и lock-файлы не удаляйте и не сбрасывайте.")
+            if args.non_interactive:
+                raise ValueError(message) from None
+            print(message)
+            args.gpu_directory = str(ask_valid("Общий абсолютный каталог GPU", args.gpu_directory, absolute_directory))
+
+
 def server_address(value: str) -> str:
     value = value.strip()
     if value.startswith("[") and value.endswith("]"):
@@ -31,6 +136,8 @@ def server_address(value: str) -> str:
         ipaddress.ip_address(value)
         return value
     except ValueError:
+        if all(part.isdigit() for part in value.split(".")):
+            raise ValueError("Некорректный IP-адрес")
         if len(value) > 253 or not all(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label) for label in value.split(".")):
             raise ValueError("Укажите домен или IP без протокола, пути и порта")
         return value.lower()
@@ -131,7 +238,6 @@ def existing_project(directory: Path) -> str | None:
 
 
 def generate(args):
-    from gpu_state import initialize, GpuState
     directory = args.output.resolve()
     if not all((directory / f).is_file() for f in ("Dockerfile", "app.py", "requirements.lock")):
         raise ValueError("Укажите самостоятельную папку llm-server")
@@ -150,15 +256,26 @@ def generate(args):
     if args.models_directory is None:
         args.models_directory = previous.get("PTS_OLLAMA_HOST_MODELS_DIR", "")
     if not args.non_interactive:
-        for field, label in (("address", "Домен/IP сертификата"), ("bind", "IP входящего интерфейса"),
-                             ("https_port", "HTTPS порт"), ("tls", "TLS internal/public"),
-                             ("model", "Модель Ollama"), ("gpu_mode", "GPU shared/dedicated"),
-                             ("gpu_directory", "Общий абсолютный каталог GPU"), ("gpu_device", "GPU device"),
-                             ("context", "Контекст"), ("output_tokens", "Резерв ответа"), ("timeout", "Deadline секунд")):
-            value = ask(label, str(getattr(args, field)))
-            setattr(args, field, int(value) if field in ("https_port", "context", "output_tokens", "timeout") else value)
-        selected = ask("Папка уже скачанных моделей Ollama (blobs + manifests); Enter — сохранить, '-' — Docker volume", args.models_directory or "-")
-        args.models_directory = "" if selected == "-" else selected
+        args.address = ask_valid("Домен/IP сертификата", args.address, server_address)
+        args.bind = ask_valid("IP входящего интерфейса", args.bind, lambda v: str(ipaddress.ip_address(v)))
+        args.https_port = ask_valid("HTTPS порт", args.https_port, lambda v: number(v, 1, 65535))
+        def http_port(value):
+            value = number(value, 1, 65535)
+            if value == args.https_port:
+                raise ValueError("HTTP и HTTPS порты должны различаться")
+            return value
+        args.http_port = ask_valid("HTTP порт", args.http_port, http_port)
+        args.tls = ask_valid("TLS internal/public", args.tls, lambda v: tls_mode(v, args.address))
+        args.project = ask_valid("Имя Compose проекта", args.project, lambda v: matches(v, r"[a-z0-9][a-z0-9_-]{0,50}", "строчные латинские буквы, цифры, дефис или подчёркивание"))
+        args.model = ask_valid("Модель Ollama", args.model, lambda v: matches(v, r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,180}", "некорректное имя модели"))
+        args.gpu_mode = ask_valid("GPU shared/dedicated", args.gpu_mode, lambda v: choice(v, ("shared", "dedicated")))
+        args.gpu_device = ask_valid("GPU device", args.gpu_device, lambda v: matches(v, r"(?:[0-9]+|(?:GPU|MIG)-[A-Za-z0-9/-]{1,120})", "индекс GPU либо GPU-/MIG-UUID"))
+        if args.gpu_mode == "shared":
+            args.gpu_directory = str(ask_valid("Общий абсолютный каталог GPU", args.gpu_directory, absolute_directory))
+        args.context = ask_valid("Контекст", args.context, lambda v: number(v, 128, 16384))
+        args.output_tokens = ask_valid("Резерв ответа", args.output_tokens, lambda v: number(v, 1, args.context-1))
+        args.timeout = ask_valid("Deadline секунд", args.timeout, lambda v: number(v, 1))
+        args.models_directory = ask_valid("Папка уже скачанных моделей Ollama; Enter — сохранить, '-' — Docker volume", args.models_directory or "-", models_directory)
     address = server_address(args.address)
     ipaddress.ip_address(args.bind)
     if args.tls not in ("internal", "public") or args.gpu_mode not in ("shared", "dedicated"):
@@ -181,8 +298,15 @@ def generate(args):
             raise ValueError("Для IP используйте internal")
     supplied = os.environ.get("PTS_LLM_KEY")
     if not args.non_interactive:
-        supplied = getpass.getpass("Ключ LLM (пусто — сохранить/создать): ") or supplied
-    key = token(supplied or previous.get("PTS_LLM_KEY") or secrets.token_urlsafe(32))
+        while True:
+            candidate = getpass.getpass("Ключ LLM (пусто — сохранить/создать): ") or supplied or previous.get("PTS_LLM_KEY") or secrets.token_urlsafe(32)
+            try:
+                key = token(candidate)
+                break
+            except ValueError as error:
+                print(f"Некорректный ключ: {error}. Введите ключ повторно.")
+    else:
+        key = token(supplied or previous.get("PTS_LLM_KEY") or secrets.token_urlsafe(32))
     if not 128 <= args.context <= 16384 or not 1 <= args.output_tokens < args.context or args.timeout <= 0:
         raise ValueError("Некорректный контекст/резерв ответа/deadline")
     mounts = ["./prompts:/app/prompts:ro"]
@@ -204,16 +328,7 @@ def generate(args):
                               "target": "/root/.ollama/models", "read_only": True,
                               "bind": {"create_host_path": False}})
     if args.gpu_mode == "shared":
-        gpu = Path(args.gpu_directory)
-        if not gpu.is_absolute() or any(c in str(gpu) for c in "\r\n$"):
-            raise ValueError("Общий GPU каталог должен быть абсолютным, без переводов строк и $")
-        protocol_files = ("state.json", "transition.lock", "llm.instance.lock", "whisper.instance.lock", "whisper.worker.lock")
-        if not args.init_gpu_state and not args.non_interactive and not any(os.path.lexists(gpu/name) for name in protocol_files):
-            args.init_gpu_state = input("Каталог GPU ещё не инициализирован. Обработчики должны быть остановлены. Создать состояние? Введите y: ").strip().lower() == "y"
-        if args.init_gpu_state:
-            initialize(gpu, args.gpu_device)
-        else:
-            GpuState(gpu, "llm", args.gpu_device).snapshot()
+        gpu = shared_gpu_directory(args)
         mounts.append({"type": "bind", "source": str(gpu), "target": "/gpu-state", "bind": {"create_host_path": False}})
     api = {"build": ".", "user": f"{os.getuid()}:{os.getgid()}",
            "env_file": [{"path": "runtime.env", "format": "raw"}], "volumes": mounts,
@@ -266,6 +381,9 @@ def main():
         parser.add_argument("--"+name, type=int, default=default)
     try:
         generate(parser.parse_args())
+    except (EOFError, KeyboardInterrupt):
+        print("\nНастройка отменена. Файлы конфигурации не записаны.")
+        return 130
     except (ValueError, OSError, RuntimeError) as error:
         print(f"Ошибка настройки: {error}", file=sys.stderr)
         return 2
