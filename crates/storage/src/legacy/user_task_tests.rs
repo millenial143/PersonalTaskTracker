@@ -15,7 +15,7 @@ fn user_marker_validation_and_stale_extension_update_preserve_data() {
         .unwrap();
     assert!(
         created["task"]["extensions"]
-            .get("ltt.requires_user")
+            .get("pts.requires_user")
             .is_none()
     );
     let task = created["task"]["id"].clone();
@@ -30,18 +30,18 @@ fn user_marker_validation_and_stale_extension_update_preserve_data() {
     };
     let changed = update(
         &created["etag"],
-        json!({"foreign": {"keep": [1,2]}, "ltt.requires_user": true}),
+        json!({"foreign": {"keep": [1,2]}, "pts.requires_user": true}),
     )
     .unwrap();
-    let stale = update(&created["etag"], json!({"ltt.requires_user": false})).unwrap_err();
+    let stale = update(&created["etag"], json!({"pts.requires_user": false})).unwrap_err();
     assert_eq!(json!(stale.code), "CONFLICT");
     for bad in [Value::Null, json!("true"), json!(1), json!({}), json!([])] {
-        let error = update(&changed["etag"], json!({"ltt.requires_user": bad})).unwrap_err();
+        let error = update(&changed["etag"], json!({"pts.requires_user": bad})).unwrap_err();
         assert_eq!(json!(error.code), "VALIDATION_ERROR");
         assert!(
             error
                 .field_errors
-                .contains_key("extensions.ltt.requires_user")
+                .contains_key("extensions.pts.requires_user")
         );
     }
     let current = store
@@ -54,18 +54,18 @@ fn user_marker_validation_and_stale_extension_update_preserve_data() {
             "tasks.create",
             json!({
                 "project_id": project, "request_id": Uuid::new_v4(), "title": "Invalid marker",
-                "extensions": {"ltt.requires_user":"false"}
+                "extensions": {"pts.requires_user":"false"}
             }),
         )
         .unwrap_err();
     assert_eq!(json!(invalid_create.code), "VALIDATION_ERROR");
     let cleared = update(
         &current["etag"],
-        json!({"foreign": {"keep":[1,2]},"ltt.requires_user":false}),
+        json!({"foreign": {"keep":[1,2]},"pts.requires_user":false}),
     )
     .unwrap();
     assert_eq!(cleared["task"]["status"], "todo");
-    assert_eq!(cleared["task"]["extensions"]["ltt.requires_user"], false);
+    assert_eq!(cleared["task"]["extensions"]["pts.requires_user"], false);
     assert_eq!(
         cleared["task"]["extensions"]["foreign"],
         json!({"keep":[1,2]})

@@ -7,6 +7,8 @@ import type { DatabaseInfo } from '../../../packages/contracts';
 import { adoptDatabaseContext, changeDatabase, chooseDatabaseFile, getDatabase, isDesktop, normalizeError } from './bridge';
 import { DiscardDialog, InstructionsEditor } from './ProjectInstructions';
 import styles from './App.module.css';
+import { TaskDisplaySettings } from './TaskDisplaySettings';
+import { SyncSettings } from './SyncSettings';
 
 export type DatabaseSession = { database: DatabaseInfo; observed: DatabaseInfo | null; error: unknown; adopt: (database: DatabaseInfo) => Promise<void> };
 
@@ -113,19 +115,23 @@ export function ApplicationSettingsDialog({ open, onOpenChange, database, onChan
   open: boolean; onOpenChange: (open: boolean) => void; database: DatabaseInfo; onChanged: (info: DatabaseInfo) => Promise<void>; beforeSwitch: (action: () => void) => void;
 }) {
   const [dirty, setDirty] = useState(false);
+  const [syncDirty, setSyncDirty] = useState(false);
+  const [syncBusy, setSyncBusy] = useState(false);
   const [editorBusy, setEditorBusy] = useState(false);
   const [databaseBusy, setDatabaseBusy] = useState(false);
   const [pending, setPending] = useState<{ action: () => void } | null>(null);
-  const busy = editorBusy || databaseBusy;
-  function leave(action: () => void) { if (busy) return; if (dirty) setPending({ action }); else action(); }
+  const busy = editorBusy || databaseBusy || syncBusy;
+  function leave(action: () => void) { if (busy) return; if (dirty || syncDirty) setPending({ action }); else action(); }
   return <>
     <Dialog.Root open={open} onOpenChange={next => { if (next) onOpenChange(true); else leave(() => onOpenChange(false)); }}><Dialog.Portal><Dialog.Overlay className={styles.overlay} /><Dialog.Content className={`${styles.dialog} ${styles.settingsDialog}`}>
       <Dialog.Title className={styles.dialogTitle}>Настройки приложения</Dialog.Title>
       <Dialog.Description className={styles.dialogDescription}>Выберите отдельную базу задач и настройте общий текст для AGENTS.md.</Dialog.Description>
       <button type="button" className={styles.closeButton} aria-label="Закрыть настройки приложения" disabled={busy} onClick={() => leave(() => onOpenChange(false))}><X size={18} /></button>
-      <DatabaseSettings database={database} onChanged={onChanged} beforeSwitch={action => { if (dirty) setPending({ action: () => beforeSwitch(action) }); else beforeSwitch(action); }} onBusyChange={setDatabaseBusy} disabled={editorBusy} />
-      <InstructionsEditor disabled={databaseBusy} onDirtyChange={setDirty} onBusyChange={setEditorBusy} />
+      <DatabaseSettings database={database} onChanged={onChanged} beforeSwitch={action => { if (dirty || syncDirty) setPending({ action: () => beforeSwitch(action) }); else beforeSwitch(action); }} onBusyChange={setDatabaseBusy} disabled={editorBusy || syncBusy} />
+      <SyncSettings disabled={databaseBusy || editorBusy} onBusyChange={setSyncBusy} onDirtyChange={setSyncDirty} onDatabaseChanged={onChanged} beforeRestore={action => { if (dirty) setPending({ action: () => beforeSwitch(action) }); else beforeSwitch(action); }} />
+      <TaskDisplaySettings disabled={busy} />
+      <InstructionsEditor disabled={databaseBusy || syncBusy} onDirtyChange={setDirty} onBusyChange={setEditorBusy} />
     </Dialog.Content></Dialog.Portal></Dialog.Root>
-    <DiscardDialog open={Boolean(pending)} onStay={() => setPending(null)} onDiscard={() => { const action = pending?.action; setPending(null); setDirty(false); action?.(); }} />
+    <DiscardDialog open={Boolean(pending)} onStay={() => setPending(null)} onDiscard={() => { const action = pending?.action; setPending(null); setDirty(false); setSyncDirty(false); action?.(); }} />
   </>;
 }

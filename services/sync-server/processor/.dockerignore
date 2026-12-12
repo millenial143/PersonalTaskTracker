@@ -1,0 +1,10 @@
+**
+!Dockerfile
+!requirements.lock
+!app.py
+!prompts/
+!prompts/**
+!pts_processor/
+!pts_processor/**
+**/__pycache__/
+**/*.pyc

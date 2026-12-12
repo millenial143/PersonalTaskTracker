@@ -1,5 +1,6 @@
 mod access;
 pub mod mcp;
+pub mod sync;
 // Local tracker service with authenticated IPC; P01 probe remains diagnostic only.
 // The desktop and CLI use the same authenticated socket client. No UI file writes.
 
@@ -27,8 +28,8 @@ pub const SERVICE_VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_MESSAGE: usize = 1024 * 1024;
 const MAX_TEXT: usize = 64 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
-pub use ltt_domain::ApiError;
-use ltt_domain::ErrorCode;
+pub use pts_domain::ApiError;
+use pts_domain::ErrorCode;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -61,9 +62,9 @@ struct Paths {
 
 #[derive(Parser)]
 #[command(
-    name = "ltt",
+    name = "pts",
     version,
-    about = "Local Task Tracker stage 1 diagnostic service"
+    about = "Personal Tracking System stage 1 diagnostic service"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -106,10 +107,13 @@ enum CliCommand {
     },
 }
 
-/// Full argv, including argv[0]. Both the packaged application and `ltt` may use
-/// the `--ltt-cli` dispatch marker so an AppImage can invoke its headless mode.
+/// Full argv, including argv[0]. Both the packaged application and `pts` may use
+/// the `--pts-cli` dispatch marker so an AppImage can invoke its headless mode.
 pub fn run_cli(mut args: Vec<OsString>) -> Result<(), String> {
-    if args.get(1).is_some_and(|arg| arg == "--ltt-cli") {
+    if args
+        .get(1)
+        .is_some_and(|arg| arg == "--pts-cli" || arg == "--ltt-cli")
+    {
         args.remove(1);
     }
     let cli = match Cli::try_parse_from(args) {
@@ -137,7 +141,7 @@ pub fn run_cli(mut args: Vec<OsString>) -> Result<(), String> {
             method,
             params,
         } => {
-            let params = ltt_domain::strict_json(params.as_bytes()).map_err(display)?;
+            let params = pts_domain::strict_json(params.as_bytes()).map_err(display)?;
             let result = tracker_request(&data_dir, &method, params)
                 .map_err(|e| serde_json::to_string(&e).unwrap())?;
             println!(
@@ -166,7 +170,7 @@ pub fn ensure_service(executable: &Path, data_dir: &Path) -> Result<ProbeStatus,
     }
     let log = safe_open(&paths.data.join("service.log"), true, true)?;
     let mut child = Command::new(executable)
-        .arg("--ltt-cli")
+        .arg("--pts-cli")
         .arg("service")
         .arg("--data-dir")
         .arg(&paths.data)
@@ -248,7 +252,17 @@ impl Paths {
         }
         let data = data_dir.canonicalize().map_err(display)?;
         let digest = format!("{:x}", Sha256::digest(data.as_os_str().as_encoded_bytes()));
-        let base = PathBuf::from(format!("/tmp/ltt-stage1-{}", uid()));
+        let current_base = PathBuf::from(format!("/tmp/pts-stage1-{}", uid()));
+        let legacy_base = PathBuf::from(format!("/tmp/ltt-stage1-{}", uid()));
+        // Reuse an existing installation socket/lock so an old live service is
+        // detected through the version handshake instead of starting twice.
+        let base = if current_base.join(&digest[..24]).exists()
+            || !legacy_base.join(&digest[..24]).exists()
+        {
+            current_base
+        } else {
+            legacy_base
+        };
         let runtime = base.join(&digest[..24]);
         if create {
             private_dir(&base)?;
@@ -558,7 +572,7 @@ fn handle_connection(mut stream: UnixStream, paths: &Paths, secret: &str) -> Res
             if method.starts_with("access.") {
                 return access::owner_request(paths, method, params);
             }
-            ltt_storage::Store::new(&paths.data).and_then(|store| {
+            pts_storage::Store::new(&paths.data).and_then(|store| {
                 store
                     .for_caller(
                         &caller
@@ -650,7 +664,7 @@ fn read_message(reader: &mut BufReader<UnixStream>) -> Result<Value, String> {
     if bytes.len() > MAX_MESSAGE || bytes.last() != Some(&b'\n') {
         return Err("INVALID_MESSAGE: отсутствует граница или превышен лимит".into());
     }
-    ltt_domain::strict_json(&bytes).map_err(display)
+    pts_domain::strict_json(&bytes).map_err(display)
 }
 
 fn send_result(stream: &mut UnixStream, id: Value, result: Value) -> Result<(), String> {
@@ -683,6 +697,48 @@ fn rpc_typed(paths: &Paths, method: &str, params: Value) -> Result<Value, ApiErr
         token(paths, false).map_err(|e| ApiError::new(ErrorCode::StorageUnavailable, e))?;
     rpc_with_credential(paths, method, params, &secret, None)
 }
+
+enum RpcFailure {
+    Transport(String),
+    IncompatibleSession,
+}
+
+impl From<String> for RpcFailure {
+    fn from(message: String) -> Self {
+        Self::Transport(message)
+    }
+}
+
+impl RpcFailure {
+    fn into_api(self, profile: bool) -> ApiError {
+        match self {
+            Self::IncompatibleSession => ApiError::new(
+                ErrorCode::IntegrationUnavailable,
+                "Версия локальной службы или папка данных не совпадает с клиентом. Перезапустите приложение и подключение MCP, используя одну сборку и папку данных.",
+            ),
+            Self::Transport(message) if message == "ACCESS_DENIED" => access::denied(),
+            Self::Transport(message) => ApiError::new(
+                ErrorCode::StorageUnavailable,
+                if profile {
+                    "Локальная служба недоступна".into()
+                } else {
+                    message
+                },
+            ),
+        }
+    }
+}
+
+fn validate_session(opened: &Value, data: &Path) -> Result<(), RpcFailure> {
+    if opened["api_version"] != API_VERSION
+        || opened["service_version"] != SERVICE_VERSION
+        || opened["data_dir"].as_str() != data.to_str()
+    {
+        return Err(RpcFailure::IncompatibleSession);
+    }
+    Ok(())
+}
+
 fn rpc_with_credential(
     paths: &Paths,
     method: &str,
@@ -690,25 +746,11 @@ fn rpc_with_credential(
     secret: &str,
     profile_id: Option<&str>,
 ) -> Result<Value, ApiError> {
-    let transport = |e: String| {
-        if e == "ACCESS_DENIED" {
-            access::denied()
-        } else {
-            ApiError::new(
-                ErrorCode::StorageUnavailable,
-                if profile_id.is_some() {
-                    "Локальная служба недоступна".into()
-                } else {
-                    e
-                },
-            )
-        }
-    };
-    (|| -> Result<Value, String> {
+    (|| -> Result<Value, RpcFailure> {
         let mut stream =
             UnixStream::connect(&paths.socket).map_err(|e| format!("Служба недоступна: {e}"))?;
         if peer_uid(&stream)? != uid() {
-            return Err("ACCESS_DENIED".into());
+            return Err(RpcFailure::Transport("ACCESS_DENIED".into()));
         }
         stream.set_read_timeout(Some(IO_TIMEOUT)).map_err(display)?;
         stream
@@ -720,19 +762,14 @@ fn rpc_with_credential(
             &json!({"jsonrpc":"2.0","id":1,"method":"session.open","params":{"credential":secret,"profile_id":profile_id}}),
         )?;
         let opened = response_result(read_message(&mut reader)?, 1)?;
-        if opened["api_version"] != API_VERSION
-            || opened["service_version"] != SERVICE_VERSION
-            || opened["data_dir"].as_str() != paths.data.to_str()
-        {
-            return Err("Несовместимая служба или папка данных".into());
-        }
+        validate_session(&opened, &paths.data)?;
         send_message(
             &mut stream,
             &json!({"jsonrpc":"2.0","id":2,"method":method,"params":params}),
         )?;
-        read_message(&mut reader)
+        read_message(&mut reader).map_err(Into::into)
     })()
-    .map_err(transport)
+    .map_err(|error| error.into_api(profile_id.is_some()))
     .and_then(|response| {
         if response["jsonrpc"] != "2.0" || response["id"] != 2 {
             return Err(ApiError::new(
@@ -756,10 +793,12 @@ fn rpc_with_credential(
 }
 
 pub fn default_data_dir() -> Result<PathBuf, String> {
-    if let Some(path) = std::env::var_os("LTT_DATA_DIR") {
+    if let Some(path) =
+        std::env::var_os("PTS_DATA_DIR").or_else(|| std::env::var_os("LTT_DATA_DIR"))
+    {
         let path = PathBuf::from(path);
         if !path.is_absolute() {
-            return Err("LTT_DATA_DIR должен быть абсолютным".into());
+            return Err("PTS_DATA_DIR должен быть абсолютным".into());
         }
         return Ok(path);
     }
@@ -770,7 +809,13 @@ pub fn default_data_dir() -> Result<PathBuf, String> {
     if !root.is_absolute() {
         return Err("Каталог данных должен быть абсолютным".into());
     }
-    Ok(root.join("ltt-stage2"))
+    let current = root.join("pts-stage2");
+    let legacy = root.join("ltt-stage2");
+    Ok(if current.exists() || !legacy.exists() {
+        current
+    } else {
+        legacy
+    })
 }
 pub fn profile_request(
     data_dir: &Path,
@@ -810,7 +855,7 @@ pub fn ensure_profile_service(
     }
     let log = safe_open(&paths.data.join("service.log"), true, true)?;
     let mut child = Command::new(executable)
-        .arg("--ltt-cli")
+        .arg("--pts-cli")
         .arg("service")
         .arg("--data-dir")
         .arg(data_dir)
@@ -855,6 +900,42 @@ fn display(error: impl std::fmt::Display) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_compatibility_errors_are_typed_and_private() {
+        let data = Path::new("/private/local-data");
+        let valid =
+            json!({"api_version":API_VERSION,"service_version":SERVICE_VERSION,"data_dir":data});
+        assert!(validate_session(&valid, data).is_ok());
+        for field in ["api_version", "service_version", "data_dir"] {
+            for value in [Value::Null, json!("private-incompatible-value")] {
+                let mut opened = valid.clone();
+                opened[field] = value;
+                let error = validate_session(&opened, data)
+                    .err()
+                    .unwrap()
+                    .into_api(true);
+                assert!(matches!(error.code, ErrorCode::IntegrationUnavailable));
+                assert!(!error.retryable);
+                assert!(error.message.contains("Перезапустите"));
+                assert!(!error.message.contains("private"));
+            }
+        }
+    }
+
+    #[test]
+    fn transport_errors_keep_profile_privacy_and_auth_denial() {
+        let error =
+            RpcFailure::from("socket /private/token: permission denied".to_owned()).into_api(true);
+        assert!(matches!(error.code, ErrorCode::StorageUnavailable));
+        assert!(error.retryable);
+        assert_eq!(error.message, "Локальная служба недоступна");
+        let owner = RpcFailure::from("owner diagnostic".to_owned()).into_api(false);
+        assert_eq!(owner.message, "owner diagnostic");
+        let denied = RpcFailure::from("ACCESS_DENIED".to_owned()).into_api(true);
+        assert!(matches!(denied.code, ErrorCode::AccessDenied));
+        assert!(!denied.retryable);
+    }
 
     fn private_tempdir() -> tempfile::TempDir {
         let directory = tempfile::tempdir().unwrap();

@@ -1,6 +1,6 @@
 //! Real official-SDK client -> stdio subprocess -> authenticated local service.
-//! Set LTT_MCP_TEST_APP to an absolute AppImage path to exercise the package.
-use ltt_service::{ensure_service, get_status, stop_service, tracker_request};
+//! Set PTS_MCP_TEST_APP to an absolute AppImage path to exercise the package.
+use pts_service::{ensure_service, get_status, stop_service, tracker_request};
 use rmcp::{
     RoleClient, ServiceExt,
     model::{
@@ -31,15 +31,15 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let root = match std::env::var_os("LTT_MCP_TEST_PROJECT_BASE") {
+        let root = match std::env::var_os("PTS_MCP_TEST_PROJECT_BASE") {
             Some(base) => tempfile::tempdir_in(base).unwrap(),
             None => tempfile::tempdir().unwrap(),
         };
         let data_root = tempfile::tempdir().unwrap();
         let data = data_root.path().join("данные MCP с пробелами");
-        let app = std::env::var_os("LTT_MCP_TEST_APP")
+        let app = std::env::var_os("PTS_MCP_TEST_APP")
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_ltt")));
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_pts")));
         ensure_service(&app, &data).unwrap();
         let personal =
             tracker_request(&data, "projects.list", json!({})).unwrap()["personal_project_id"]
@@ -73,7 +73,7 @@ impl Fixture {
     async fn client(&self, profile: &Value, version: ProtocolVersion) -> (Client, u32) {
         let mut command = tokio::process::Command::new(&self.app);
         command
-            .arg("--ltt-cli")
+            .arg("--pts-cli")
             .arg("mcp")
             .arg("--data-dir")
             .arg(&self.data)
@@ -83,7 +83,7 @@ impl Fixture {
         let pid = transport.id().unwrap();
         let config = ClientConfig::new(
             ClientCapabilities::default(),
-            Implementation::new("ltt-acceptance", "1"),
+            Implementation::new("pts-acceptance", "1"),
         )
         .with_protocol_version(version);
         let client = tokio::time::timeout(Duration::from_secs(20), config.serve(transport))
@@ -148,7 +148,7 @@ async fn sdk_reorder_persists_without_task_edits_and_enforces_scope_before_repla
     let (writer, _) = f.client(&profile, ProtocolVersion::V_2026_07_28).await;
     let (reader, _) = f.client(&readonly, ProtocolVersion::V_2026_07_28).await;
     let tools = writer.list_all_tools().await.unwrap();
-    let reorder_tool = tools.iter().find(|t| t.name == "ltt_reorder_task").unwrap();
+    let reorder_tool = tools.iter().find(|t| t.name == "pts_reorder_task").unwrap();
     assert_eq!(
         reorder_tool.annotations.as_ref().unwrap().read_only_hint,
         Some(false)
@@ -160,7 +160,7 @@ async fn sdk_reorder_persists_without_task_edits_and_enforces_scope_before_repla
             .contains(&json!("expected_order_etag"))
     );
     let list_params = json!({"project_id":f.project,"include_done":true});
-    let before = success(call(&writer, "ltt_list_tasks", list_params.clone()).await);
+    let before = success(call(&writer, "pts_list_tasks", list_params.clone()).await);
     assert!(before["order_etag"].is_string());
     let original = before["tasks"].as_array().unwrap().clone();
     let request = json!({
@@ -168,19 +168,19 @@ async fn sdk_reorder_persists_without_task_edits_and_enforces_scope_before_repla
         "task_id":original[2]["task"]["id"], "target_task_id":original[0]["task"]["id"],
         "placement":"before", "expected_order_etag":before["order_etag"]
     });
-    denied(call(&reader, "ltt_reorder_task", request.clone()).await);
+    denied(call(&reader, "pts_reorder_task", request.clone()).await);
     let mut unselected = request.clone();
     unselected["project_id"] = f.other.clone();
-    denied(call(&writer, "ltt_reorder_task", unselected).await);
+    denied(call(&writer, "pts_reorder_task", unselected).await);
     assert_eq!(
-        success(call(&writer, "ltt_list_tasks", list_params.clone()).await),
+        success(call(&writer, "pts_list_tasks", list_params.clone()).await),
         before
     );
-    let saved = success(call(&writer, "ltt_reorder_task", request.clone()).await);
+    let saved = success(call(&writer, "pts_reorder_task", request.clone()).await);
     assert_eq!(saved["project_id"], f.project);
     assert_ne!(saved["order_etag"], before["order_etag"]);
     assert_eq!(
-        success(call(&writer, "ltt_reorder_task", request.clone()).await),
+        success(call(&writer, "pts_reorder_task", request.clone()).await),
         saved
     );
     let expected = vec![
@@ -188,20 +188,20 @@ async fn sdk_reorder_persists_without_task_edits_and_enforces_scope_before_repla
         original[0].clone(),
         original[1].clone(),
     ];
-    let after = success(call(&writer, "ltt_list_tasks", list_params.clone()).await);
+    let after = success(call(&writer, "pts_list_tasks", list_params.clone()).await);
     // Entire TaskViews, including the task etag and content, remain unchanged.
     assert_eq!(after["tasks"], json!(expected));
     assert_eq!(after["order_etag"], saved["order_etag"]);
     let mut stale = request.clone();
     stale["request_id"] = json!(Uuid::new_v4());
-    let conflict = call(&writer, "ltt_reorder_task", stale).await;
+    let conflict = call(&writer, "pts_reorder_task", stale).await;
     assert_eq!(conflict.is_error, Some(true));
     assert_eq!(conflict.structured_content.unwrap()["code"], "CONFLICT");
     reader.cancel().await.unwrap();
     writer.cancel().await.unwrap();
     f.stop();
     let (restarted, _) = f.client(&profile, ProtocolVersion::V_2026_07_28).await;
-    let restored = success(call(&restarted, "ltt_list_tasks", list_params).await);
+    let restored = success(call(&restarted, "pts_list_tasks", list_params).await);
     assert_eq!(restored["tasks"], json!(expected));
     assert_eq!(restored["order_etag"], saved["order_etag"]);
     f.owner(
@@ -209,7 +209,7 @@ async fn sdk_reorder_persists_without_task_edits_and_enforces_scope_before_repla
         json!({"request_id":Uuid::new_v4(),"profile_id":profile["profile"]["id"],"expected_etag":profile["etag"]}),
     );
     // A committed idempotency receipt never grants access after revocation.
-    denied(call(&restarted, "ltt_reorder_task", request).await);
+    denied(call(&restarted, "pts_reorder_task", request).await);
     restarted.cancel().await.unwrap();
 }
 
@@ -225,45 +225,45 @@ async fn sdk_stdio_full_task_lifecycle_filters_and_restart() {
     );
     let tools = client.list_all_tools().await.unwrap();
     assert_eq!(tools.len(), 11);
-    assert!(tools.iter().all(|t| t.name.starts_with("ltt_")));
+    assert!(tools.iter().all(|t| t.name.starts_with("pts_")));
     let create = json!({"request_id":Uuid::new_v4(),"project_id":f.project,"title":"Подготовить релиз ✓","planned_on":"2026-11-30","tags":["Релиз"]});
-    let task = success(call(&client, "ltt_create_task", create.clone()).await);
+    let task = success(call(&client, "pts_create_task", create.clone()).await);
     assert_eq!(
-        success(call(&client, "ltt_create_task", create).await),
+        success(call(&client, "pts_create_task", create).await),
         task
     );
     let mut update = mutation(&task);
     update["patch"] = json!({"description":"Подробности","priority":"high","status":"doing","due":{"kind":"date","date":"2026-12-05"},"checklist":[{"id":Uuid::new_v4(),"text":"Проверить","done":false}],"extensions":{"test":true}});
-    let changed = success(call(&client, "ltt_update_task", update).await);
+    let changed = success(call(&client, "pts_update_task", update).await);
     assert_eq!(changed["task"]["priority"], "high");
     assert_eq!(changed["task"]["description"], "Подробности");
-    let found = success(call(&client,"ltt_list_tasks",json!({"project_ids":[f.project],"query":"РЕЛИЗ","statuses":["doing"],"priorities":["high"],"tags":["релиз"]})).await);
+    let found = success(call(&client,"pts_list_tasks",json!({"project_ids":[f.project],"query":"РЕЛИЗ","statuses":["doing"],"priorities":["high"],"tags":["релиз"]})).await);
     assert_eq!(found["tasks"].as_array().unwrap().len(), 1);
     let mut finish = mutation(&changed);
-    finish["patch"] = json!({"status":"done","planned_on":null,"due":null});
-    let done = success(call(&client, "ltt_update_task", finish).await);
+    finish["patch"] = json!({"status":"done","outcome":"Проверено","planned_on":null,"due":null});
+    let done = success(call(&client, "pts_update_task", finish).await);
     assert!(done["task"]["due"].is_null());
     assert!(done["task"]["planned_on"].is_null());
     assert!(done["task"]["completed_at"].is_string());
-    let deleted = success(call(&client, "ltt_delete_task", mutation(&done)).await);
+    let deleted = success(call(&client, "pts_delete_task", mutation(&done)).await);
     assert!(deleted["task"]["deleted_at"].is_string());
     let list = success(
         call(
             &client,
-            "ltt_list_tasks",
+            "pts_list_tasks",
             json!({"project_id":f.project,"include_done":true}),
         )
         .await,
     );
     assert!(list["tasks"].as_array().unwrap().is_empty());
-    let restored = success(call(&client, "ltt_restore_task", mutation(&deleted)).await);
+    let restored = success(call(&client, "pts_restore_task", mutation(&deleted)).await);
     assert!(restored["task"]["deleted_at"].is_null());
     let mut copy = mutation(&restored);
     copy["target_project_id"] = f.other.clone();
-    let copied = success(call(&client, "ltt_copy_task", copy.clone()).await);
+    let copied = success(call(&client, "pts_copy_task", copy.clone()).await);
     assert_ne!(copied["task"]["id"], restored["task"]["id"]);
     assert_eq!(copied["task"]["project_id"], f.other);
-    assert_eq!(success(call(&client, "ltt_copy_task", copy).await), copied);
+    assert_eq!(success(call(&client, "pts_copy_task", copy).await), copied);
     let service_pid = get_status(&f.data).unwrap().service_pid;
     client.cancel().await.unwrap();
     // SDK closes stdin and waits for bridge exit; the detached writer survives.
@@ -279,7 +279,7 @@ async fn sdk_stdio_full_task_lifecycle_filters_and_restart() {
     let saved = success(
         call(
             &restarted,
-            "ltt_get_task",
+            "pts_get_task",
             json!({"project_id":f.other,"task_id":copied["task"]["id"]}),
         )
         .await,
@@ -296,19 +296,19 @@ async fn sdk_scope_readonly_conflict_redaction_and_live_revoke() {
     let personal_task = f.owner("tasks.create",json!({"request_id":Uuid::new_v4(),"project_id":f.personal,"title":"PRIVATE PERSONAL SENTINEL"}));
     let (client, _) = f.client(&profile, ProtocolVersion::V_2026_07_28).await;
     let (reader, _) = f.client(&readonly, ProtocolVersion::V_2025_11_25).await;
-    let projects = success(call(&client, "ltt_list_projects", json!({})).await);
+    let projects = success(call(&client, "pts_list_projects", json!({})).await);
     assert_eq!(projects["projects"].as_array().unwrap().len(), 1);
     let serialized = projects.to_string();
     assert!(!serialized.contains(f.personal.as_str().unwrap()));
     assert!(!serialized.contains(f.root.path().to_str().unwrap()));
     for denied_id in [f.personal.clone(), f.other.clone(), json!(Uuid::new_v4())] {
-        let err = denied(call(&client, "ltt_get_project", json!({"project_id":denied_id})).await);
+        let err = denied(call(&client, "pts_get_project", json!({"project_id":denied_id})).await);
         assert!(!err.to_string().contains(f.personal.as_str().unwrap()));
     }
     denied(
         call(
             &client,
-            "ltt_get_task",
+            "pts_get_task",
             json!({"project_id":f.personal,"task_id":personal_task["task"]["id"]}),
         )
         .await,
@@ -316,23 +316,23 @@ async fn sdk_scope_readonly_conflict_redaction_and_live_revoke() {
     denied(
         call(
             &reader,
-            "ltt_create_task",
+            "pts_create_task",
             json!({"request_id":Uuid::new_v4(),"project_id":f.project,"title":"must not save"}),
         )
         .await,
     );
     let create = json!({"request_id":Uuid::new_v4(),"project_id":f.project,"title":"visible","planned_on":"2026-11-30","extensions":{"diagnostics":["x",null,3],"canonical_path":"literal user data"}});
-    let task = success(call(&client, "ltt_create_task", create.clone()).await);
+    let task = success(call(&client, "pts_create_task", create.clone()).await);
     assert_eq!(task["task"]["extensions"], create["extensions"]);
-    for method in ["ltt_delete_task", "ltt_restore_task"] {
+    for method in ["pts_delete_task", "pts_restore_task"] {
         denied(call(&reader, method, mutation(&task)).await);
     }
     let mut denied_update = mutation(&task);
     denied_update["patch"] = json!({"title":"read-only must not write"});
-    denied(call(&reader, "ltt_update_task", denied_update).await);
+    denied(call(&reader, "pts_update_task", denied_update).await);
     let mut denied_copy = mutation(&task);
     denied_copy["target_project_id"] = f.project.clone();
-    denied(call(&reader, "ltt_copy_task", denied_copy).await);
+    denied(call(&reader, "pts_copy_task", denied_copy).await);
     assert!(
         client
             .call_tool(
@@ -346,7 +346,7 @@ async fn sdk_scope_readonly_conflict_redaction_and_live_revoke() {
     f.owner("tasks.update", update);
     let mut stale = mutation(&task);
     stale["patch"] = json!({"title":"stale MCP"});
-    let conflict = call(&client, "ltt_update_task", stale).await;
+    let conflict = call(&client, "pts_update_task", stale).await;
     assert_eq!(conflict.is_error, Some(true));
     let conflict = conflict.structured_content.unwrap();
     assert_eq!(conflict["code"], "CONFLICT");
@@ -358,7 +358,7 @@ async fn sdk_scope_readonly_conflict_redaction_and_live_revoke() {
     let dashboard = success(
         call(
             &client,
-            "ltt_get_dashboard",
+            "pts_get_dashboard",
             json!({"date":"2026-11-30","timezone":"Asia/Yekaterinburg"}),
         )
         .await,
@@ -368,8 +368,8 @@ async fn sdk_scope_readonly_conflict_redaction_and_live_revoke() {
     assert!(dashboard.to_string().contains("owner changed"));
     f.owner("access.revoke",json!({"request_id":Uuid::new_v4(),"profile_id":profile["profile"]["id"],"expected_etag":profile["etag"]}));
     // Same MCP connection and same request ID: a stored receipt cannot bypass revoke.
-    denied(call(&client, "ltt_create_task", create).await);
-    denied(call(&client, "ltt_list_projects", json!({})).await);
+    denied(call(&client, "pts_create_task", create).await);
+    denied(call(&client, "pts_list_projects", json!({})).await);
     client.cancel().await.unwrap();
     reader.cancel().await.unwrap();
 }
@@ -387,8 +387,8 @@ async fn sdk_two_clients_bootstrap_one_writer_and_isolate_request_ids() {
     let pid = get_status(&f.data).unwrap().service_pid;
     let request = json!({"request_id":Uuid::new_v4(),"project_id":f.project,"title":"same request, different callers"});
     let (first, second) = tokio::join!(
-        call(&a, "ltt_create_task", request.clone()),
-        call(&b, "ltt_create_task", request)
+        call(&a, "pts_create_task", request.clone()),
+        call(&b, "pts_create_task", request)
     );
     let first = success(first);
     let second = success(second);
@@ -422,7 +422,7 @@ async fn sdk_copy_removes_calendar_source_and_context_redacts_links() {
             "UPDATE tasks SET json=?1,etag=?2 WHERE project_id=?3 AND id=?4",
             rusqlite::params![
                 raw,
-                ltt_storage::hash(raw.as_bytes()),
+                pts_storage::hash(raw.as_bytes()),
                 f.project.as_str().unwrap(),
                 task["id"].as_str().unwrap()
             ],
@@ -432,7 +432,7 @@ async fn sdk_copy_removes_calendar_source_and_context_redacts_links() {
     let visible = success(
         call(
             &client,
-            "ltt_get_task",
+            "pts_get_task",
             json!({"project_id":f.project,"task_id":task["id"]}),
         )
         .await,
@@ -440,7 +440,7 @@ async fn sdk_copy_removes_calendar_source_and_context_redacts_links() {
     assert!(!visible.to_string().contains("private-file.txt"));
     let mut copy = mutation(&visible);
     copy["target_project_id"] = f.other.clone();
-    let copied = success(call(&client, "ltt_copy_task", copy).await);
+    let copied = success(call(&client, "pts_copy_task", copy).await);
     assert!(copied["task"]["source"].is_null());
     let stored = f.owner(
         "tasks.get",
@@ -450,7 +450,7 @@ async fn sdk_copy_removes_calendar_source_and_context_redacts_links() {
     // A stale update returns current task but must apply the same redaction.
     let mut stale = mutation(&created);
     stale["patch"] = json!({"title":"stale"});
-    let conflict = call(&client, "ltt_update_task", stale).await;
+    let conflict = call(&client, "pts_update_task", stale).await;
     assert_eq!(
         conflict.structured_content.as_ref().unwrap()["code"],
         "CONFLICT"
@@ -478,7 +478,7 @@ async fn sdk_nested_tasks_preserve_details_and_enforce_hierarchy_scope() {
     let (client, _) = f.client(&writer, ProtocolVersion::V_2025_11_25).await;
     let (reader, _) = f.client(&readonly, ProtocolVersion::V_2025_11_25).await;
     let tools = client.list_all_tools().await.unwrap();
-    let create_tool = tools.iter().find(|t| t.name == "ltt_create_task").unwrap();
+    let create_tool = tools.iter().find(|t| t.name == "pts_create_task").unwrap();
     assert!(
         create_tool.input_schema["properties"]
             .get("parent_task_id")
@@ -488,7 +488,7 @@ async fn sdk_nested_tasks_preserve_details_and_enforce_hierarchy_scope() {
     let parent = success(
         call(
             &client,
-            "ltt_create_task",
+            "pts_create_task",
             json!({
                 "request_id": Uuid::new_v4(), "project_id": f.project, "title": "Родитель"
             }),
@@ -500,9 +500,9 @@ async fn sdk_nested_tasks_preserve_details_and_enforce_hierarchy_scope() {
         "parent_task_id": parent["task"]["id"], "title": "Подзадача",
         "description": "Описание с деталями\nВторая строка", "due": {"kind": "date", "date": "2026-12-20"}
     });
-    let child = success(call(&client, "ltt_create_task", create_child.clone()).await);
+    let child = success(call(&client, "pts_create_task", create_child.clone()).await);
     assert_eq!(
-        success(call(&client, "ltt_create_task", create_child).await),
+        success(call(&client, "pts_create_task", create_child).await),
         child
     );
     assert_eq!(child["task"]["schema_version"], 2);
@@ -516,7 +516,7 @@ async fn sdk_nested_tasks_preserve_details_and_enforce_hierarchy_scope() {
     let grandchild = success(
         call(
             &client,
-            "ltt_create_task",
+            "pts_create_task",
             json!({
                 "request_id": Uuid::new_v4(), "project_id": f.project,
                 "parent_task_id": child["task"]["id"], "title": "Третий уровень"
@@ -526,7 +526,7 @@ async fn sdk_nested_tasks_preserve_details_and_enforce_hierarchy_scope() {
     );
     let mut cycle = mutation(&parent);
     cycle["patch"] = json!({"parent_task_id": grandchild["task"]["id"]});
-    let rejected = call(&client, "ltt_update_task", cycle).await;
+    let rejected = call(&client, "pts_update_task", cycle).await;
     assert_eq!(rejected.is_error, Some(true));
     assert_eq!(
         rejected.structured_content.unwrap()["code"],
@@ -535,7 +535,7 @@ async fn sdk_nested_tasks_preserve_details_and_enforce_hierarchy_scope() {
 
     let mut cross_project = mutation(&child);
     cross_project["patch"] = json!({"parent_task_id": hidden["task"]["id"]});
-    let rejected = call(&client, "ltt_update_task", cross_project).await;
+    let rejected = call(&client, "pts_update_task", cross_project).await;
     assert_eq!(rejected.is_error, Some(true));
     let serialized = serde_json::to_string(&rejected).unwrap();
     assert!(!serialized.contains("HIDDEN PARENT SENTINEL"));
@@ -550,18 +550,18 @@ async fn sdk_nested_tasks_preserve_details_and_enforce_hierarchy_scope() {
 
     let mut reparent = mutation(&grandchild);
     reparent["patch"] = json!({"parent_task_id": parent["task"]["id"]});
-    denied(call(&reader, "ltt_update_task", reparent.clone()).await);
-    let reparented = success(call(&client, "ltt_update_task", reparent).await);
+    denied(call(&reader, "pts_update_task", reparent.clone()).await);
+    let reparented = success(call(&client, "pts_update_task", reparent).await);
     assert_eq!(reparented["task"]["parent_task_id"], parent["task"]["id"]);
 
     let mut complete = mutation(&parent);
-    complete["patch"] = json!({"status": "done"});
-    let completed = success(call(&client, "ltt_update_task", complete).await);
+    complete["patch"] = json!({"status":"done","outcome":"Проверено"});
+    let completed = success(call(&client, "pts_update_task", complete).await);
     assert_eq!(completed["task"]["status"], "done");
     let listed = success(
         call(
             &client,
-            "ltt_list_tasks",
+            "pts_list_tasks",
             json!({"project_id":f.project,"include_done":true}),
         )
         .await,
@@ -579,7 +579,7 @@ async fn sdk_nested_tasks_preserve_details_and_enforce_hierarchy_scope() {
     let mut detach = mutation(&child);
     detach["patch"] =
         json!({"parent_task_id": null, "due": null, "description": "Обновлённое описание"});
-    let detached = success(call(&client, "ltt_update_task", detach).await);
+    let detached = success(call(&client, "pts_update_task", detach).await);
     assert!(detached["task"]["parent_task_id"].is_null());
     assert!(detached["task"]["due"].is_null());
     assert_eq!(detached["task"]["description"], "Обновлённое описание");
@@ -592,7 +592,7 @@ async fn sdk_nested_tasks_preserve_details_and_enforce_hierarchy_scope() {
         let saved = success(
             call(
                 &restarted,
-                "ltt_get_task",
+                "pts_get_task",
                 json!({
                     "project_id": f.project, "task_id": task["task"]["id"]
                 }),
@@ -611,11 +611,11 @@ async fn sdk_user_task_marker_roundtrips_with_extensions_and_restart() {
     let (client, _) = f.client(&profile, ProtocolVersion::V_2025_11_25).await;
     let tools = client.list_all_tools().await.unwrap();
     for name in [
-        "ltt_list_tasks",
-        "ltt_get_task",
-        "ltt_get_dashboard",
-        "ltt_create_task",
-        "ltt_update_task",
+        "pts_list_tasks",
+        "pts_get_task",
+        "pts_get_dashboard",
+        "pts_create_task",
+        "pts_update_task",
     ] {
         assert!(
             tools
@@ -625,14 +625,14 @@ async fn sdk_user_task_marker_roundtrips_with_extensions_and_restart() {
                 .description
                 .as_ref()
                 .unwrap()
-                .contains("ltt.requires_user")
+                .contains("pts.requires_user")
         );
     }
-    let extensions = json!({"ltt.requires_user":true,"foreign":{"keep":[1,"value"]}});
+    let extensions = json!({"pts.requires_user":true,"foreign":{"keep":[1,"value"]}});
     let task = success(
         call(
             &client,
-            "ltt_create_task",
+            "pts_create_task",
             json!({
                 "request_id":Uuid::new_v4(),"project_id":f.project,"title":"Подтвердить лично",
                 "extensions":extensions
@@ -644,13 +644,13 @@ async fn sdk_user_task_marker_roundtrips_with_extensions_and_restart() {
     assert_eq!(task["task"]["status"], "todo");
     let mut update = mutation(&task);
     update["patch"] = json!({"description":"Действие пользователя","status":"waiting"});
-    let changed = success(call(&client, "ltt_update_task", update).await);
+    let changed = success(call(&client, "pts_update_task", update).await);
     assert_eq!(changed["task"]["extensions"], extensions);
-    let listed = success(call(&client, "ltt_list_tasks", json!({"project_id":f.project})).await);
+    let listed = success(call(&client, "pts_list_tasks", json!({"project_id":f.project})).await);
     assert_eq!(listed["tasks"][0]["task"]["extensions"], extensions);
     let mut copy = mutation(&changed);
     copy["target_project_id"] = f.other.clone();
-    let copied = success(call(&client, "ltt_copy_task", copy).await);
+    let copied = success(call(&client, "pts_copy_task", copy).await);
     assert_eq!(copied["task"]["extensions"], extensions);
     client.cancel().await.unwrap();
     f.stop();
@@ -659,7 +659,7 @@ async fn sdk_user_task_marker_roundtrips_with_extensions_and_restart() {
         let current = success(
             call(
                 &restarted,
-                "ltt_get_task",
+                "pts_get_task",
                 json!({"project_id":view["task"]["project_id"],"task_id":view["task"]["id"]}),
             )
             .await,
@@ -669,9 +669,9 @@ async fn sdk_user_task_marker_roundtrips_with_extensions_and_restart() {
     }
     let mut clear = mutation(&changed);
     let mut kept = changed["task"]["extensions"].clone();
-    kept["ltt.requires_user"] = json!(false);
+    kept["pts.requires_user"] = json!(false);
     clear["patch"] = json!({"extensions":kept});
-    let cleared = success(call(&restarted, "ltt_update_task", clear).await);
+    let cleared = success(call(&restarted, "pts_update_task", clear).await);
     assert_eq!(cleared["task"]["extensions"], kept);
     assert_eq!(cleared["task"]["status"], "waiting");
     restarted.cancel().await.unwrap();
@@ -686,14 +686,14 @@ async fn sdk_dashboard_planning_survives_restart_and_all_filters_preserve_scope(
     f.owner("tasks.create", json!({"project_id":f.personal,"request_id":Uuid::new_v4(),"title":"Personal planned","planned_on":"2026-12-01"}));
     let finished = f.owner("tasks.create", json!({"project_id":f.project,"request_id":Uuid::new_v4(),"title":"Completed visible only on request"}));
     let mut finish = mutation(&finished);
-    finish["patch"] = json!({"status":"done"});
+    finish["patch"] = json!({"status":"done","outcome":"Проверено"});
     f.owner("tasks.update", finish);
     f.owner("tasks.create", json!({"project_id":f.other,"request_id":Uuid::new_v4(),"title":"PRIVATE OUTSIDE SCOPE","planned_on":"2026-12-01"}));
     let (client, _) = f.client(&profile, ProtocolVersion::V_2026_07_28).await;
     let today = success(
         call(
             &client,
-            "ltt_get_dashboard",
+            "pts_get_dashboard",
             json!({"timezone":"Asia/Yekaterinburg","date":"2026-12-01"}),
         )
         .await,
@@ -704,7 +704,7 @@ async fn sdk_dashboard_planning_survives_restart_and_all_filters_preserve_scope(
     assert!(!today.to_string().contains("PRIVATE OUTSIDE SCOPE"));
     let mut update = mutation(&project_task);
     update["patch"] = json!({"planned_on":"2026-12-05"});
-    let planned = success(call(&client, "ltt_update_task", update).await);
+    let planned = success(call(&client, "pts_update_task", update).await);
     assert_eq!(planned["task"]["due"], due);
     assert_eq!(planned["task"]["planned_on"], "2026-12-05");
     client.cancel().await.unwrap();
@@ -713,7 +713,7 @@ async fn sdk_dashboard_planning_survives_restart_and_all_filters_preserve_scope(
     let reopened = success(
         call(
             &client,
-            "ltt_get_task",
+            "pts_get_task",
             json!({"project_id":f.project,"task_id":project_task["task"]["id"]}),
         )
         .await,
@@ -722,14 +722,14 @@ async fn sdk_dashboard_planning_survives_restart_and_all_filters_preserve_scope(
     assert_eq!(reopened["task"]["due"], due);
     let mut clear = mutation(&reopened);
     clear["patch"] = json!({"planned_on":null});
-    let cleared = success(call(&client, "ltt_update_task", clear).await);
+    let cleared = success(call(&client, "pts_update_task", clear).await);
     assert!(cleared["task"]["planned_on"].is_null());
     assert_eq!(cleared["task"]["due"], due);
-    let all = success(call(&client, "ltt_get_dashboard", json!({"view":"all","include_archived":true,"filters":{"statuses":["todo","doing","waiting","done","canceled"]}})).await);
+    let all = success(call(&client, "pts_get_dashboard", json!({"view":"all","include_archived":true,"filters":{"statuses":["todo","doing","waiting","done","canceled"]}})).await);
     assert_eq!(all["total"], 3);
     assert!(!all.to_string().contains("PRIVATE OUTSIDE SCOPE"));
     assert!(!all.to_string().contains(f.other.as_str().unwrap()));
-    denied(call(&client, "ltt_get_dashboard", json!({"view":"all","include_archived":true,"project_ids":[f.other],"filters":{"include_done":true}})).await);
+    denied(call(&client, "pts_get_dashboard", json!({"view":"all","include_archived":true,"project_ids":[f.other],"filters":{"include_done":true}})).await);
     // External edits to isolated database metadata model archived projects.
     let info = f.owner("database.get", json!({}));
     let database = rusqlite::Connection::open(info["path"].as_str().unwrap()).unwrap();
@@ -754,7 +754,7 @@ async fn sdk_dashboard_planning_survives_restart_and_all_filters_preserve_scope(
     let hidden = success(
         call(
             &client,
-            "ltt_get_dashboard",
+            "pts_get_dashboard",
             json!({"view":"all","filters":{"include_done":true}}),
         )
         .await,
@@ -763,7 +763,7 @@ async fn sdk_dashboard_planning_survives_restart_and_all_filters_preserve_scope(
     let included = success(
         call(
             &client,
-            "ltt_get_dashboard",
+            "pts_get_dashboard",
             json!({"view":"all","include_archived":true,"filters":{"include_done":true}}),
         )
         .await,
@@ -771,7 +771,7 @@ async fn sdk_dashboard_planning_survives_restart_and_all_filters_preserve_scope(
     assert_eq!(included["total"], 3);
     let mut forbidden = mutation(&cleared);
     forbidden["patch"] = json!({"planned_on":"2026-12-06"});
-    let result = call(&client, "ltt_update_task", forbidden).await;
+    let result = call(&client, "pts_update_task", forbidden).await;
     assert_eq!(result.is_error, Some(true));
     assert_eq!(result.structured_content.unwrap()["code"], "READ_ONLY");
     client.cancel().await.unwrap();
@@ -780,7 +780,7 @@ async fn sdk_dashboard_planning_survives_restart_and_all_filters_preserve_scope(
     let reopened = success(
         call(
             &client,
-            "ltt_get_task",
+            "pts_get_task",
             json!({"project_id":f.project,"task_id":project_task["task"]["id"]}),
         )
         .await,
@@ -824,12 +824,12 @@ async fn sdk_database_switch_pins_profiles_and_rejects_stale_ui_context() {
     denied(
         call(
             &client,
-            "ltt_get_task",
+            "pts_get_task",
             json!({"project_id":f.project,"task_id":created["task"]["id"]}),
         )
         .await,
     );
-    let denied_api = ltt_service::profile_request(
+    let denied_api = pts_service::profile_request(
         &f.data,
         profile["profile"]["id"].as_str().unwrap(),
         "instructions.status",
@@ -841,7 +841,7 @@ async fn sdk_database_switch_pins_profiles_and_rejects_stale_ui_context() {
         "ACCESS_DENIED"
     );
     let old_mutation = json!({"project_id":f.project,"task_id":created["task"]["id"],"expected_etag":created["etag"],"request_id":Uuid::new_v4(),"patch":{"title":"WRONG DATABASE"},"expected_database":first["context"]});
-    let stale = ltt_service::tracker_request(&f.data, "tasks.update", old_mutation).unwrap_err();
+    let stale = pts_service::tracker_request(&f.data, "tasks.update", old_mutation).unwrap_err();
     assert_eq!(serde_json::to_value(stale.code).unwrap(), "CONFLICT");
     assert_eq!(
         f.owner(
@@ -861,7 +861,7 @@ async fn sdk_database_switch_pins_profiles_and_rejects_stale_ui_context() {
     success(
         call(
             &fresh_client,
-            "ltt_get_task",
+            "pts_get_task",
             json!({"project_id":f.project,"task_id":created["task"]["id"]}),
         )
         .await,
@@ -870,7 +870,7 @@ async fn sdk_database_switch_pins_profiles_and_rejects_stale_ui_context() {
     success(
         call(
             &client,
-            "ltt_get_task",
+            "pts_get_task",
             json!({"project_id":f.project,"task_id":created["task"]["id"]}),
         )
         .await,
@@ -878,11 +878,80 @@ async fn sdk_database_switch_pins_profiles_and_rejects_stale_ui_context() {
     denied(
         call(
             &fresh_client,
-            "ltt_get_task",
+            "pts_get_task",
             json!({"project_id":f.project,"task_id":created["task"]["id"]}),
         )
         .await,
     );
     client.cancel().await.unwrap();
     fresh_client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sdk_outcome_required_completion_reopen_copy_and_restart() {
+    let f = Fixture::new();
+    let profile = f.profile(vec![f.project.clone()], true, false);
+    let (client, _) = f.client(&profile, ProtocolVersion::V_2026_07_28).await;
+    let tools = client.list_all_tools().await.unwrap();
+    let update_tool = tools.iter().find(|t| t.name == "pts_update_task").unwrap();
+    assert!(
+        update_tool
+            .description
+            .as_ref()
+            .unwrap()
+            .contains("outcome")
+    );
+    let task = success(
+        call(
+            &client,
+            "pts_create_task",
+            json!({"request_id":Uuid::new_v4(),"project_id":f.project,"title":"Outcome MCP"}),
+        )
+        .await,
+    );
+    assert_eq!(task["task"]["outcome"], "");
+    let mut invalid = mutation(&task);
+    invalid["patch"] = json!({"status":"done","outcome":" \n"});
+    let rejected = call(&client, "pts_update_task", invalid).await;
+    assert_eq!(rejected.is_error, Some(true));
+    assert_eq!(
+        rejected.structured_content.unwrap()["code"],
+        "VALIDATION_ERROR"
+    );
+    let mut complete = mutation(&task);
+    complete["patch"] = json!({"status":"done","outcome":"Implemented and verified through MCP"});
+    let done = success(call(&client, "pts_update_task", complete.clone()).await);
+    assert_eq!(
+        success(call(&client, "pts_update_task", complete).await),
+        done
+    );
+    assert!(done["task"]["completed_at"].is_string());
+    let mut erase = mutation(&done);
+    erase["patch"] = json!({"outcome":""});
+    assert_eq!(
+        call(&client, "pts_update_task", erase).await.is_error,
+        Some(true)
+    );
+    let mut copy = mutation(&done);
+    copy["target_project_id"] = f.project.clone();
+    let copied = success(call(&client, "pts_copy_task", copy).await);
+    assert_eq!(copied["task"]["outcome"], "");
+    let mut open = mutation(&done);
+    open["patch"] = json!({"status":"todo"});
+    let opened = success(call(&client, "pts_update_task", open).await);
+    assert_eq!(opened["task"]["outcome"], done["task"]["outcome"]);
+    assert!(opened["task"]["completed_at"].is_null());
+    client.cancel().await.unwrap();
+    f.stop();
+    let (client, _) = f.client(&profile, ProtocolVersion::V_2026_07_28).await;
+    let restored = success(
+        call(
+            &client,
+            "pts_get_task",
+            json!({"project_id":f.project,"task_id":task["task"]["id"]}),
+        )
+        .await,
+    );
+    assert_eq!(restored["task"], opened["task"]);
+    client.cancel().await.unwrap();
 }

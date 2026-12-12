@@ -1,9 +1,11 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { getDashboard, normalizeError } from './bridge';
 import type { DashboardQuery, DashboardSection, ProjectView, TaskStatus, TaskView } from '../../../packages/contracts';
 import styles from './App.module.css';
 import { UserTaskBadge } from './userTask';
+import { useTaskPageSize } from './TaskDisplaySettings';
+import { taskCategory } from './taskActivity';
 
 export type Overview = 'today' | 'upcoming' | 'all';
 export const overviewNames: Record<Overview, string> = { today: 'Сегодня', upcoming: 'Предстоящие', all: 'Все задачи' };
@@ -21,13 +23,20 @@ export function DashboardView({ view, filters, onFilters, projects, timezone, di
   onOpen: (task: TaskView) => void; onToggle: (task: TaskView) => void;
 }) {
   const client = useQueryClient();
+  const pageSize = useTaskPageSize('dashboard');
+  const recoveredCursors = useRef(new Set<string>());
   const statuses: TaskStatus[] = ['todo', 'doing', 'waiting', ...(filters.done ? ['done' as const] : []), ...(filters.canceled ? ['canceled' as const] : [])];
-  const request: DashboardQuery = { view, timezone, limit: 100, ...(view === 'all' ? { include_archived: filters.archived, filters: { include_done: true, statuses } } : {}) };
+  const request: DashboardQuery = { view, timezone, limit: pageSize, ...(view === 'all' ? { include_archived: filters.archived, filters: { include_done: true, statuses } } : {}) };
   const queryKey = ['dashboard', request];
   const query = useInfiniteQuery({ queryKey, queryFn: ({ pageParam }) => getDashboard({ ...request, ...(pageParam ? { cursor: pageParam } : {}) }), initialPageParam: undefined as string | undefined, getNextPageParam: page => page.next_cursor ?? undefined, refetchInterval: 2000, refetchIntervalInBackground: false });
   useEffect(() => {
-    if (query.error && normalizeError(query.error).code === 'CURSOR_EXPIRED') void client.resetQueries({ queryKey: ['dashboard'] });
-  }, [query.error, client]);
+    if (query.error && normalizeError(query.error).code === 'CURSOR_EXPIRED') {
+      const cursor = JSON.stringify([request, query.data?.pages.at(-1)?.next_cursor ?? '<initial>']);
+      if (recoveredCursors.current.has(cursor)) return;
+      recoveredCursors.current.add(cursor);
+      void client.resetQueries({ queryKey: ['dashboard'] });
+    }
+  }, [query.error, query.data, request, client]);
   const sections = useMemo(() => {
     const merged = new Map<string, DashboardSection>();
     const seen = new Set<string>();
@@ -68,12 +77,12 @@ export function DashboardView({ view, filters, onFilters, projects, timezone, di
                 {task.due && <span>Срок: {task.due.kind === 'date' ? displayDay(task.due.date) : new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium', timeStyle: 'short', timeZone: timezone }).format(new Date(task.due.at))}</span>}
                 {!writable && <span>Только чтение</span>}
               </div>
-            </div><span className={styles.status}>{statusNames[task.status]}</span>
+            </div><span className={styles.status}>{taskCategory(task) === 'inactive' ? `Неактивная · ${statusNames[task.status]}` : statusNames[task.status]}</span>
           </li>;
         })}
       </ul>
     </section>)}
-    {query.hasNextPage && <button type="button" className={styles.secondary} disabled={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>{query.isFetchingNextPage ? 'Загружаем…' : 'Загрузить ещё задачи'}</button>}
+    {query.hasNextPage && <button type="button" className={styles.secondary} disabled={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>{query.isFetchingNextPage ? 'Загружаем…' : 'Загрузить следующие задачи'}</button>}
     {diagnostics.length > 0 && <details className={styles.warning}><summary>Проблемы файлов ({diagnostics.length})</summary><ul className={styles.diagnostics}>{diagnostics.map(item => <li key={`${item.path}:${item.code}:${item.message}`}><code>{item.path}</code><p>{item.message}</p></li>)}</ul></details>}
   </div>;
 }

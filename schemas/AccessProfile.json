@@ -3,6 +3,10 @@
   "title": "AccessProfile",
   "type": "object",
   "properties": {
+    "auto_add_projects": {
+      "type": "boolean",
+      "default": false
+    },
     "created_at": {
       "type": "string"
     },

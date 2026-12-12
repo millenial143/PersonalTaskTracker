@@ -87,7 +87,7 @@ fn today_sections_deduplicate_waiting_and_keep_missed_plans_out_of_overdue() {
         &store,
         &personal,
         "Finished",
-        json!({"status":"done","planned_on":"2026-12-01"}),
+        json!({"status":"done","outcome":"Проверено","planned_on":"2026-12-01"}),
     );
     create(
         &store,
@@ -255,7 +255,12 @@ fn all_status_archive_toggles_unavailable_diagnostics_and_pagination() {
     let missing_path = root.path().join("missing");
     let missing = connect(&store, &missing_path);
     create(&store, &personal, "Open", json!({}));
-    create(&store, &personal, "Done", json!({"status":"done"}));
+    create(
+        &store,
+        &personal,
+        "Done",
+        json!({"status":"done","outcome":"Проверено"}),
+    );
     create(&store, &personal, "Canceled", json!({"status":"canceled"}));
     create(
         &store,

@@ -209,6 +209,14 @@
       "name": {
         "type": "string"
       },
+      "parent_project_id": {
+        "description": "Portable hierarchy for a project without a local folder mapping.",
+        "format": "uuid",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "project": {
         "anyOf": [
           {

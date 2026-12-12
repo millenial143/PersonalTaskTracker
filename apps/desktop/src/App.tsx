@@ -3,8 +3,8 @@ import type { FormEvent, Ref } from 'react';
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Collapsible from '@radix-ui/react-collapsible';
 import * as Dialog from '@radix-ui/react-dialog';
-import { CalendarDays, Check, ChevronDown, Folder, FolderPlus, ListTodo, Plus, RefreshCw, Settings, Sun, X } from 'lucide-react';
-import { bootstrap, chooseProjectFolder, connectProject, createTask, isDesktop, normalizeError, reorderTask, updateTask } from './bridge';
+import { CalendarDays, Check, ChevronDown, Folder, ListTodo, Plus, RefreshCw, Settings, Sun, X } from 'lucide-react';
+import { bootstrap, chooseProjectFolder, connectProject, createTask, isDesktop, normalizeError, openProjectFolder, reorderTask, updateTask } from './bridge';
 import type { ApiError, ProjectView, TaskView } from './bridge';
 import type { ProjectsListResult, ReorderTask } from '../../../packages/contracts';
 import styles from './App.module.css';
@@ -12,10 +12,13 @@ import { AgentSettingsDialog } from './AgentSettings';
 import { ProjectTree } from './ProjectTree';
 import { TaskCard, type TaskCardHandle } from './TaskCard';
 import { useProjectTasks } from './taskQueries';
-import { TaskList, type Placement } from './TaskList';
+import { useTaskPageSize } from './TaskDisplaySettings';
+import { taskCategory } from './taskActivity';
+import { completedNewestFirst, projectRootTasks, TaskList, type Placement } from './TaskList';
 import { DashboardView, overviewNames, type Overview, type OverviewFilters } from './DashboardView';
 import { ApplicationSettingsDialog, DatabaseWorkspace, type DatabaseSession } from './DatabaseSettings';
 import { DiscardDialog, ProjectInstructions } from './ProjectInstructions';
+import { ProjectDropButton } from './ProjectDropButton';
 
 export function createQueryClient() {
   return new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: true }, mutations: { retry: false } } });
@@ -44,10 +47,17 @@ export function Tracker({ databaseSession }: { databaseSession?: DatabaseSession
   const [notice, setNotice] = useState('');
   const [recentCreated, setRecentCreated] = useState<TaskView | null>(null);
   const [completedOpen, setCompletedOpen] = useState(false);
+  const [inactiveOpen, setInactiveOpen] = useState(false);
+  const activeSize = useTaskPageSize('active'), inactiveSize = useTaskPageSize('inactive'), completedSize = useTaskPageSize('completed');
+  const [visiblePages, setVisiblePages] = useState({ key: '', active: 1, inactive: 1, completed: 1 });
   const [connectOpen, setConnectOpen] = useState(false);
   const [agentOpen, setAgentOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [cardBusy, setCardBusy] = useState(false);
+  const [activeListBusy, setActiveListBusy] = useState(false);
+  const [inactiveListBusy, setInactiveListBusy] = useState(false);
+  const [completedListBusy, setCompletedListBusy] = useState(false);
+  const [projectActionError, setProjectActionError] = useState<unknown>(null);
   const [databaseNavigation, setDatabaseNavigation] = useState<{ action: () => void } | null>(null);
   const [openedTask, setOpenedTask] = useState<TaskView | null>(null);
   const projectScroll = useRef(new Map<string, number>());
@@ -57,6 +67,7 @@ export function Tracker({ databaseSession }: { databaseSession?: DatabaseSession
   const createAttempts = useRef(new Map<string, string>());
   const updateAttempts = useRef(new Map<string, string>());
   const reorderAttempts = useRef(new Map<string, string>());
+  const dropAttempts = useRef(new Map<string, string>());
   const projects = useQuery({ queryKey: ['projects'], queryFn: bootstrap, enabled: isDesktop, refetchInterval: 2000, refetchIntervalInBackground: false });
   const visibleProjects = useMemo(() => projects.data?.projects.filter(project => project.availability !== 'unavailable') ?? [], [projects.data]);
   const selected = visibleProjects.find(project => project.project_id === selectedId)
@@ -74,8 +85,24 @@ export function Tracker({ databaseSession }: { databaseSession?: DatabaseSession
   const tasksKey = ['tasks', projectId];
   const tasks = useProjectTasks(projectId, !overview);
   const views = useMemo(() => tasks.data?.pages.flatMap(page => page.tasks) ?? [], [tasks.data]);
-  const active = views.filter(view => !['done', 'canceled'].includes(view.task.status));
-  const completed = views.filter(view => ['done', 'canceled'].includes(view.task.status));
+  const roots = projectRootTasks(views, Boolean(tasks.data) && !tasks.hasNextPage && !tasks.error);
+  const active = roots.filter(view => taskCategory(view.task) === 'active');
+  const inactive = roots.filter(view => taskCategory(view.task) === 'inactive');
+  const completed = completedNewestFirst(roots.filter(view => taskCategory(view.task) === 'completed'));
+  const pageKey = `${projectId}:${activeSize}:${inactiveSize}:${completedSize}`;
+  const pages = visiblePages.key === pageKey ? visiblePages : { key: pageKey, active: 1, inactive: 1, completed: 1 };
+  const activeLimit = pages.active * activeSize;
+  const inactiveLimit = pages.inactive * inactiveSize;
+  const completedLimit = pages.completed * completedSize;
+  const completeProject = Boolean(tasks.data) && !tasks.hasNextPage && !tasks.error;
+  // Fill the visible root quota even when raw pages contain only subtasks.
+  // Completed order is global, so wait for all pages before showing that section.
+  useEffect(() => {
+    if (!overview && !openedTask && tasks.hasNextPage && !tasks.isFetching && !tasks.error && (completedOpen || inactiveOpen || active.length <= activeLimit)) void tasks.fetchNextPage();
+  }, [overview, openedTask, completedOpen, inactiveOpen, active.length, activeLimit, tasks.hasNextPage, tasks.isFetching, tasks.error, tasks.fetchNextPage]);
+  function showNext(section: 'active' | 'inactive' | 'completed') {
+    setVisiblePages({ ...pages, [section]: pages[section] + 1 });
+  }
   const canWrite = creationProject?.availability === 'available' && !creationProject.project?.archived_at;
   const pageOrderEtag = tasks.data?.pages[0]?.order_etag ?? null;
   const orderEtag = !tasks.error && tasks.data?.pages.every(page => page.order_etag === pageOrderEtag) ? pageOrderEtag : null;
@@ -118,11 +145,21 @@ export function Tracker({ databaseSession }: { databaseSession?: DatabaseSession
       requestAnimationFrame(() => document.getElementById(`task-drag-${attempt.task_id}`)?.focus({ preventScroll: true }));
     },
   });
-  const operationsPending = create.isPending || changeStatus.isPending || changeOrder.isPending || cardBusy;
+  function connectedProject(project: ProjectView) {
+    queryClient.setQueryData<ProjectsListResult>(['projects'], previous => previous ? { ...previous, projects: [...previous.projects.filter(item => item.project_id !== project.project_id), project] } : undefined);
+    selectProject(project.project_id);
+    void queryClient.invalidateQueries({ queryKey: ['projects'] });
+  }
+  const dropConnect = useMutation({
+    mutationFn: ({ path, requestId }: { path: string; requestId: string }) => connectProject(path, requestId),
+    onSuccess: (project, attempt) => { dropAttempts.current.delete(attempt.path); connectedProject(project); },
+  });
+  const openFolder = useMutation({ mutationFn: openProjectFolder });
+  const operationsPending = create.isPending || changeStatus.isPending || changeOrder.isPending || cardBusy || activeListBusy || inactiveListBusy || completedListBusy || dropConnect.isPending;
   const databaseBlocked = Boolean(databaseSession?.observed || databaseSession?.error);
   const writing = operationsPending || databaseBlocked;
   function moveTask(view: TaskView, target: TaskView, placement: Placement, expectedOrderEtag: string) {
-    if (writing || !canWrite || !orderEtag || view.task.project_id !== projectId || target.task.project_id !== projectId || view.task.id === target.task.id) return;
+    if (writing || !canWrite || !orderEtag || view.task.project_id !== projectId || target.task.project_id !== projectId || view.task.id === target.task.id || taskCategory(view.task) !== taskCategory(target.task)) return;
     const request = { project_id: projectId, task_id: view.task.id, target_task_id: target.task.id, placement, expected_order_etag: expectedOrderEtag };
     const key = JSON.stringify(request);
     const requestId = reorderAttempts.current.get(key) ?? crypto.randomUUID();
@@ -146,6 +183,16 @@ export function Tracker({ databaseSession }: { databaseSession?: DatabaseSession
   function requestPageChange(action: () => void) {
     if (cardNavigation.current) cardNavigation.current.requestLeave(action); else action();
   }
+  function droppedProject(path: string) {
+    if (writing || projects.isPending) return;
+    setProjectActionError(null); dropConnect.reset();
+    requestPageChange(() => {
+      setOpenedTask(null);
+      const requestId = dropAttempts.current.get(path) ?? crypto.randomUUID();
+      dropAttempts.current.set(path, requestId);
+      dropConnect.mutate({ path, requestId });
+    });
+  }
   function requestDatabaseChange(action: () => void) {
     if (operationsPending) return;
     requestPageChange(() => {
@@ -164,6 +211,7 @@ export function Tracker({ databaseSession }: { databaseSession?: DatabaseSession
       changeStatus.reset();
       changeOrder.reset();
       setCompletedOpen(false);
+      setInactiveOpen(false);
     });
   }
   function selectOverview(next: Overview) {
@@ -187,6 +235,7 @@ export function Tracker({ databaseSession }: { databaseSession?: DatabaseSession
     setNotice('');
     create.reset();
     const done = view.task.status !== 'done' && view.task.status !== 'canceled';
+    if (done && !(view.task.outcome ?? '').trim()) { openTask(view); return; }
     const key = `${view.task.project_id}:${view.task.id}:${view.etag}:${done}`;
     const requestId = updateAttempts.current.get(key) ?? crypto.randomUUID();
     updateAttempts.current.set(key, requestId);
@@ -207,21 +256,25 @@ export function Tracker({ databaseSession }: { databaseSession?: DatabaseSession
 
   return <div className={styles.app}>
     <aside className={styles.sidebar} aria-label="Проекты">
-      <div className={styles.brand}><span className={styles.brandMark}><Check size={20} /></span><span>Local Task Tracker</span></div>
+      <div className={styles.brand}><span className={styles.brandMark}><Check size={20} /></span><span>Personal Tracking System</span></div>
       <nav className={styles.overviewNav} aria-label="Общие представления">
         {([['today', Sun], ['upcoming', CalendarDays], ['all', ListTodo]] as const).map(([view, Icon]) => <button key={view} type="button" className={`${styles.projectButton} ${overview === view ? styles.selected : ''}`} aria-current={overview === view ? 'page' : undefined} disabled={writing} onClick={() => selectOverview(view)}><Icon size={18} /><span>{overviewNames[view]}</span></button>)}
       </nav>
       <div className={styles.navHeader}><span>Мои проекты</span><span className={styles.count}>{visibleProjects.length}</span></div>
       <nav className={styles.projectList} aria-label="Список проектов">
         <ProjectTree projects={visibleProjects} personalId={projects.data?.personal_project_id} selectedId={openedTask?.task.project_id ?? (overview ? '' : projectId)} disabled={writing}
-          onSelect={selectProject} />
+          onSelect={selectProject} onOpenFolder={id => { setProjectActionError(null); openFolder.mutate(id); }} />
       </nav>
-      <button id="connect-project-button" type="button" className={styles.connectButton} disabled={writing || projects.isPending} onClick={() => requestPageChange(() => { setOpenedTask(null); setConnectOpen(true); })}><FolderPlus size={17} />Подключить проект</button>
+      <ProjectDropButton disabled={writing || projects.isPending} onClick={() => requestPageChange(() => { setOpenedTask(null); setConnectOpen(true); })} onDrop={droppedProject} onError={setProjectActionError} />
       <button type="button" className={styles.connectButton} disabled={writing} onClick={() => setAgentOpen(true)}><Settings size={17} />Настройки агента</button>
       {databaseSession && <button type="button" className={styles.connectButton} disabled={operationsPending} onClick={() => setSettingsOpen(true)}><Settings size={17} />Настройки приложения</button>}
       <div className={styles.sidebarFooter}><span className={styles.localDot} />На вашем устройстве</div>
     </aside>
     <main className={styles.main}>
+      {Boolean(projectActionError) && <ErrorMessage error={projectActionError} context="project" />}
+      {openFolder.error && <ErrorMessage error={openFolder.error} context="project" />}
+      {dropConnect.error && <ErrorMessage error={dropConnect.error} context="project" />}
+      {dropConnect.isPending && <p role="status" className={styles.notice}>Подключаем папку проекта…</p>}
       {databaseBlocked && <div role="alert" className={styles.warning}>
         <strong>{databaseSession?.observed ? 'В другом окне выбрана другая база' : 'Выбранная база недоступна'}</strong>
         <p>Ваш открытый текст сохранён в окне. Запись приостановлена, чтобы изменения не попали в другую базу.</p>
@@ -264,13 +317,31 @@ export function Tracker({ databaseSession }: { databaseSession?: DatabaseSession
         <p id="task-order-help" className={styles.agentHint}>Порядок: перетащите за ⋮⋮ или нажмите Alt + ↑ / ↓ на этой кнопке. Номер показывает позицию в проекте.</p>
         <section aria-labelledby="active-heading" className={styles.taskSection}>
           <div className={styles.sectionHeading}><h2 id="active-heading">Нужно сделать</h2><span className={styles.count}>{active.length}</span></div>
-          {tasks.isPending ? <p role="status" className={styles.loading}>Загружаем задачи…</p> : active.length === 0 && !tasks.error ? <div className={styles.empty}><div className={styles.emptyIcon}><Check size={25} /></div><h3>{completed.length ? 'Все задачи завершены' : 'Пока нет задач'}</h3><p>{completed.length ? 'Добавьте следующий шаг, когда будете готовы.' : 'Добавьте первую задачу в строке выше.'}</p></div> : <TaskList key={`${projectId}-active`} views={active} startNumber={1} label="Открытые задачи" disabled={writing || !canWrite} openingDisabled={writing} orderEtag={orderEtag} onToggle={toggle} onOpen={openTask} onMove={moveTask} />}
+          {tasks.isPending ? <p role="status" className={styles.loading}>Загружаем задачи…</p> : active.length === 0 && !tasks.error ? <div className={styles.empty}><div className={styles.emptyIcon}><Check size={25} /></div><h3>{tasks.hasNextPage ? 'На загруженных страницах нет открытых задач верхнего уровня' : inactive.length ? 'Нет активных задач верхнего уровня' : completed.length ? 'Все задачи верхнего уровня завершены' : 'Пока нет задач'}</h3><p>{tasks.hasNextPage ? 'Загрузите ещё задачи. Подзадачи находятся в карточках родителей.' : inactive.length ? 'Неактивные задачи доступны в отдельном списке ниже.' : completed.length ? 'Подзадачи доступны в карточках родителей.' : 'Добавьте первую задачу в строке выше.'}</p></div> : <TaskList key={`${projectId}-active`} views={active.slice(0, activeLimit)} startNumber={1} label="Открытые задачи" onBusyChange={setActiveListBusy} disabled={writing || !canWrite} openingDisabled={writing} orderEtag={orderEtag} onToggle={toggle} onOpen={openTask} onMove={moveTask} />}
+          {(active.length > activeLimit || tasks.hasNextPage) && <button type="button" className={styles.secondary} disabled={tasks.isFetchingNextPage || Boolean(tasks.error)} onClick={() => showNext('active')}>{tasks.isFetchingNextPage ? 'Загружаем…' : 'Загрузить следующие открытые задачи'}</button>}
         </section>
+        <Collapsible.Root open={inactiveOpen} onOpenChange={setInactiveOpen} className={styles.completed}>
+          <Collapsible.Trigger className={styles.completedTrigger}><ChevronDown size={16} className={inactiveOpen ? '' : styles.chevronClosed} />Неактивные ({inactive.length})</Collapsible.Trigger>
+          <Collapsible.Content>
+            <p className={styles.agentHint}>Чтобы вернуть задачу в открытый список, снимите флажок «Неактивная» в её карточке.</p>
+            {!completeProject ? <p role="status" className={styles.loading}>{tasks.error ? 'Не удалось загрузить все неактивные задачи. Обновите список.' : 'Загружаем неактивные задачи…'}</p> : <>
+              <TaskList key={`${projectId}-inactive`} views={inactive.slice(0, inactiveLimit)} startNumber={active.length + 1} label="Неактивные задачи" onBusyChange={setInactiveListBusy} disabled={writing || !canWrite} openingDisabled={writing} orderEtag={orderEtag} onToggle={toggle} onOpen={openTask} onMove={moveTask} />
+              {inactive.length === 0 && <p className={styles.completedEmpty}>Неактивные задачи появятся здесь.</p>}
+              {inactive.length > inactiveLimit && <button type="button" className={styles.secondary} onClick={() => showNext('inactive')}>Загрузить следующие неактивные задачи</button>}
+            </>}
+          </Collapsible.Content>
+        </Collapsible.Root>
         <Collapsible.Root open={completedOpen} onOpenChange={setCompletedOpen} className={styles.completed}>
           <Collapsible.Trigger className={styles.completedTrigger}><ChevronDown size={16} className={completedOpen ? '' : styles.chevronClosed} />Завершённые ({completed.length})</Collapsible.Trigger>
-          <Collapsible.Content><TaskList key={`${projectId}-completed`} views={completed} startNumber={active.length + 1} label="Завершённые задачи" disabled={writing || !canWrite} openingDisabled={writing} orderEtag={orderEtag} onToggle={toggle} onOpen={openTask} onMove={moveTask} />{completed.length === 0 && <p className={styles.completedEmpty}>Завершённые задачи появятся здесь.</p>}</Collapsible.Content>
+          <Collapsible.Content>
+            <p className={styles.agentHint}>Сначала недавно завершённые.</p>
+            {!completeProject ? <p role="status" className={styles.loading}>{tasks.error ? 'Не удалось загрузить все завершённые задачи. Обновите список.' : 'Загружаем завершённые задачи…'}</p> : <>
+              <TaskList key={`${projectId}-completed`} views={completed.slice(0, completedLimit)} startNumber={active.length + inactive.length + 1} label="Завершённые задачи" onBusyChange={setCompletedListBusy} disabled={writing || !canWrite} openingDisabled={writing} orderEtag={null} onToggle={toggle} onOpen={openTask} onMove={moveTask} />
+              {completed.length === 0 && <p className={styles.completedEmpty}>Завершённые задачи появятся здесь.</p>}
+              {completed.length > completedLimit && <button type="button" className={styles.secondary} onClick={() => showNext('completed')}>Загрузить следующие завершённые задачи</button>}
+            </>}
+          </Collapsible.Content>
         </Collapsible.Root>
-        {tasks.hasNextPage && <button type="button" className={styles.secondary} disabled={tasks.isFetchingNextPage} onClick={() => void tasks.fetchNextPage()}>{tasks.isFetchingNextPage ? 'Загружаем…' : 'Загрузить ещё задачи'}</button>}
         {diagnostics.length > 0 && <details className={styles.warning}><summary>Проблемы файлов ({diagnostics.length})</summary><p>Доступные задачи показаны; файлы с ошибками не изменяются.</p><ul className={styles.diagnostics}>{diagnostics.map(item => <li key={`${item.path}:${item.code}:${item.message}`}><code>{item.path}</code><p>{item.message}</p></li>)}</ul></details>}
         <footer className={styles.projectFooter}><Folder size={14} /><span title={selected?.canonical_path}>{selected?.canonical_path}</span><span className={styles.shortcut}>Ctrl + N — новая задача</span></footer>
         </>}
@@ -280,11 +351,7 @@ export function Tracker({ databaseSession }: { databaseSession?: DatabaseSession
     <AgentSettingsDialog open={agentOpen} onOpenChange={setAgentOpen} projects={projects.data?.projects ?? []} />
     {databaseSession && <ApplicationSettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} database={databaseSession.database} onChanged={databaseSession.adopt} beforeSwitch={requestDatabaseChange} />}
     <DiscardDialog open={Boolean(databaseNavigation)} onStay={() => setDatabaseNavigation(null)} onDiscard={() => { const action = databaseNavigation?.action; setDatabaseNavigation(null); action?.(); }} />
-    <ConnectProjectDialog open={connectOpen} onOpenChange={setConnectOpen} onConnected={project => {
-      queryClient.setQueryData<ProjectsListResult>(['projects'], previous => previous ? { ...previous, projects: [...previous.projects.filter(item => item.project_id !== project.project_id), project] } : undefined);
-      selectProject(project.project_id);
-      void queryClient.invalidateQueries({ queryKey: ['projects'] });
-    }} />
+    <ConnectProjectDialog open={connectOpen} onOpenChange={setConnectOpen} onConnected={connectedProject} />
   </div>;
 }
 
@@ -294,7 +361,7 @@ function OpenTaskCard({ view, project, onNavigate, navigationRef, timezone, back
   const views = useMemo(() => tasks.data?.pages.flatMap(page => page.tasks) ?? [], [tasks.data]);
   return <TaskCard navigationRef={navigationRef} timezone={timezone} backLabel={backLabel} onBusyChange={onBusyChange} projectName={project?.name ?? 'Проект недоступен'} view={views.find(item => item.task.id === view.task.id) ?? view} views={views}
     canWrite={!blocked && project?.availability === 'available' && !project.project?.archived_at} projectUnavailable={unavailable}
-    hasMore={Boolean(tasks.hasNextPage)} loadingMore={tasks.isFetchingNextPage} loadMore={() => void tasks.fetchNextPage()} onNavigate={onNavigate} />;
+    hasMore={Boolean(tasks.hasNextPage)} projectListComplete={Boolean(tasks.data) && !tasks.hasNextPage && !tasks.error} loadingMore={tasks.isFetchingNextPage} loadMore={() => void tasks.fetchNextPage()} onNavigate={onNavigate} />;
 }
 
 function ConnectProjectDialog({ open, onOpenChange, onConnected }: { open: boolean; onOpenChange: (open: boolean) => void; onConnected: (project: ProjectView) => void }) {

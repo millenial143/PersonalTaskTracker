@@ -1,0 +1,380 @@
+//! Desktop-owned sync coordinator; never runs inside the serial local RPC loop.
+mod diary;
+use super::{atomic_write, safe_open};
+use pts_domain::{ApiError, ErrorCode, Result};
+use pts_storage::sync::{self as storage, Snapshot};
+use reqwest::{Method, Url, blocking::Client};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use uuid::Uuid;
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct Settings {
+    origin: String,
+    token: String,
+    ca_pem: String,
+    server_id: Option<Uuid>,
+    diary_folder: String,
+    allow_loopback_http: bool,
+}
+pub(super) fn error(message: impl Into<String>) -> ApiError {
+    ApiError::new(ErrorCode::IntegrationUnavailable, message)
+}
+pub(super) fn conflict(message: impl Into<String>) -> ApiError {
+    ApiError::new(ErrorCode::Conflict, message)
+}
+pub(super) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+    let mut bytes = Vec::new();
+    safe_open(path, false, false)
+        .map_err(error)?
+        .take(storage::LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| error("Не удалось прочитать состояние синхронизации"))?;
+    if bytes.len() > storage::LIMIT {
+        return Err(error("Состояние синхронизации превышает лимит"));
+    }
+    serde_json::from_slice(&bytes).map_err(|_| error("Повреждено состояние синхронизации"))
+}
+pub(super) fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
+    let bytes = serde_json::to_vec(value).map_err(|_| error("Не удалось сохранить состояние"))?;
+    if bytes.len() > storage::LIMIT {
+        return Err(error("Состояние синхронизации превышает 64 MiB"));
+    }
+    atomic_write(path, &bytes).map_err(error)
+}
+fn load(root: &Path) -> Result<Settings> {
+    let path = root.join("sync-settings.json");
+    if !path.exists() {
+        return Ok(Settings::default());
+    }
+    read_json(&path)
+}
+fn exposed(settings: &Settings) -> Value {
+    json!({"origin":settings.origin,"has_token":!settings.token.is_empty(),"ca_pem":settings.ca_pem,"server_id":settings.server_id,"diary_folder":settings.diary_folder,"allow_loopback_http":settings.allow_loopback_http})
+}
+fn validate(settings: &mut Settings) -> Result<()> {
+    let mut url = Url::parse(settings.origin.trim())
+        .map_err(|_| error("Укажите URL сервера, например https://server.example:443"))?;
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.path() != "/"
+    {
+        return Err(error("Адрес должен содержать только протокол, хост и порт"));
+    }
+    let loopback = matches!(
+        url.host_str(),
+        Some("localhost" | "127.0.0.1" | "[::1]" | "::1")
+    );
+    if url.scheme() != "https"
+        && !(url.scheme() == "http" && settings.allow_loopback_http && loopback)
+    {
+        return Err(error(
+            "Требуется HTTPS; тестовый HTTP разрешён только для loopback",
+        ));
+    }
+    if settings.token.is_empty()
+        || settings.token.len() > 4096
+        || settings.token.chars().any(|c| c.is_control())
+    {
+        return Err(error("Укажите ключ устройства"));
+    }
+    if settings.ca_pem.len() > 65536 {
+        return Err(error("Сертификат превышает 64 KiB"));
+    }
+    if !settings.ca_pem.trim().is_empty() {
+        reqwest::Certificate::from_pem(settings.ca_pem.as_bytes())
+            .map_err(|_| error("Неверный PEM сертификат CA"))?;
+    }
+    url.set_path("");
+    settings.origin = url.as_str().trim_end_matches('/').to_owned();
+    if !settings.diary_folder.is_empty() {
+        let folder = Path::new(&settings.diary_folder);
+        let meta = fs::symlink_metadata(folder).map_err(|_| error("Папка дневника недоступна"))?;
+        if !folder.is_absolute() || !meta.is_dir() || meta.file_type().is_symlink() {
+            return Err(error("Выберите обычную абсолютную папку дневника"));
+        }
+        settings.diary_folder = folder
+            .canonicalize()
+            .map_err(|_| error("Папка дневника недоступна"))?
+            .to_string_lossy()
+            .into();
+    }
+    Ok(())
+}
+pub(super) struct Remote {
+    client: Client,
+    settings: Settings,
+}
+impl Remote {
+    fn new(mut settings: Settings) -> Result<Self> {
+        validate(&mut settings)?;
+        let mut builder = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(60));
+        if !settings.ca_pem.trim().is_empty() {
+            builder = builder.add_root_certificate(
+                reqwest::Certificate::from_pem(settings.ca_pem.as_bytes())
+                    .map_err(|_| error("Неверный CA"))?,
+            );
+        }
+        Ok(Self {
+            client: builder
+                .build()
+                .map_err(|_| error("Не удалось настроить TLS"))?,
+            settings,
+        })
+    }
+    pub(super) fn request(
+        &self,
+        method: Method,
+        path: &str,
+        payload: Option<&Value>,
+    ) -> Result<Value> {
+        let mut request = self
+            .client
+            .request(method, format!("{}{}", self.settings.origin, path))
+            .bearer_auth(&self.settings.token);
+        if let Some(value) = payload {
+            if serde_json::to_vec(value).unwrap().len() > storage::LIMIT {
+                return Err(error("Запрос превышает 64 MiB"));
+            }
+            request = request.json(value);
+        }
+        let response=request.send().map_err(|_|error("Сервер недоступен или TLS-сертификат не прошёл проверку. Данные сохранены; повторите синхронизацию"))?;
+        let status = response.status();
+        let mut bytes = vec![];
+        response
+            .take(storage::LIMIT as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| error("Ответ сервера не получен полностью; повторите запрос"))?;
+        if bytes.len() > storage::LIMIT {
+            return Err(error("Ответ сервера превышает 64 MiB"));
+        }
+        let value: Value =
+            serde_json::from_slice(&bytes).map_err(|_| error("Сервер вернул некорректный JSON"))?;
+        if !status.is_success() {
+            let mut e = ApiError::new(
+                if status.as_u16() == 409 {
+                    ErrorCode::Conflict
+                } else if matches!(status.as_u16(), 401 | 403) {
+                    ErrorCode::AccessDenied
+                } else {
+                    ErrorCode::IntegrationUnavailable
+                },
+                value["error"]["message"]
+                    .as_str()
+                    .unwrap_or("Запрос отклонён сервером"),
+            );
+            e.retryable = value["error"]["retryable"].as_bool().unwrap_or(false);
+            e.current = value.get("current").cloned();
+            return Err(e);
+        }
+        Ok(value)
+    }
+    fn snapshot(&self) -> Result<Snapshot> {
+        let snapshot: Snapshot =
+            serde_json::from_value(self.request(Method::GET, "/v1/snapshot", None)?)
+                .map_err(|_| error("Некорректный снимок сервера"))?;
+        storage::validate_snapshot(&snapshot)?;
+        if self
+            .settings
+            .server_id
+            .is_some_and(|id| id != snapshot.server_id)
+        {
+            return Err(conflict(
+                "Изменился ID сервера. Старые данные не отправлены",
+            ));
+        }
+        Ok(snapshot)
+    }
+}
+
+fn check_context(root: &Path, expected: &str) -> Result<()> {
+    if pts_storage::database_info(root)?["context"].as_str() != Some(expected) {
+        return Err(conflict("Открыта другая база. Обновите настройки"));
+    }
+    Ok(())
+}
+
+/// Called only by the owner desktop command. Never added to MCP allowlists.
+pub fn request(root: &Path, expected: &str, method: &str, params: Value) -> Result<Value> {
+    check_context(root, expected)?;
+    let lock = safe_open(&root.join("sync-operation.lock"), true, false).map_err(error)?;
+    lock.try_lock()
+        .map_err(|_| ApiError::new(ErrorCode::Busy, "Синхронизация уже выполняется"))?;
+    let mut settings = load(root)?;
+    match method {
+        "get" => Ok(exposed(&settings)),
+        "save" => {
+            let origin = params["origin"]
+                .as_str()
+                .ok_or_else(|| error("Укажите адрес"))?
+                .to_owned();
+            let address_changed =
+                settings.origin.trim_end_matches('/') != origin.trim_end_matches('/');
+            settings.origin = origin;
+            settings.ca_pem = params["ca_pem"].as_str().unwrap_or("").into();
+            settings.diary_folder = params["diary_folder"].as_str().unwrap_or("").into();
+            settings.allow_loopback_http = params["allow_loopback_http"].as_bool().unwrap_or(false);
+            if let Some(token) = params["token"].as_str().filter(|v| !v.is_empty()) {
+                settings.token = token.into();
+            }
+            validate(&mut settings)?;
+            if address_changed && settings.server_id.is_some() {
+                Remote::new(settings.clone())?.snapshot()?;
+            }
+            write_json(&root.join("sync-settings.json"), &settings)?;
+            Ok(exposed(&settings))
+        }
+        "test" | "database" | "restore" | "diary" | "diary.resolve" => {
+            let remote = Remote::new(settings.clone())?;
+            let snapshot = remote.snapshot()?;
+            if settings.server_id.is_none() {
+                settings.server_id = Some(snapshot.server_id);
+                write_json(&root.join("sync-settings.json"), &settings)?;
+            }
+            check_context(root, expected)?;
+            match method {
+                "test" => Ok(
+                    json!({"server_id":snapshot.server_id,"database_id":snapshot.database_id,"records":snapshot.records.len()}),
+                ),
+                "database" => {
+                    let pending = storage::prepare(root, expected, &snapshot)?;
+                    let result: Snapshot = serde_json::from_value(remote.request(
+                        Method::POST,
+                        "/v1/sync",
+                        Some(&pending.request),
+                    )?)
+                    .map_err(|_| error("Некорректный ответ синхронизации"))?;
+                    if result.server_id != snapshot.server_id {
+                        return Err(conflict("Изменился ID сервера"));
+                    }
+                    storage::finish(root, expected, &pending, &result)
+                }
+                "restore" => {
+                    let path = params["path"]
+                        .as_str()
+                        .ok_or_else(|| error("Выберите новый файл базы"))?;
+                    storage::restore_file(root, expected, Path::new(path), &snapshot)?;
+                    Ok(json!({"path":path,"database_id":snapshot.database_id}))
+                }
+                "diary" => diary::run(root, &settings, &remote, &params),
+                _ => diary::resolve(root, &settings, &remote, &params),
+            }
+        }
+        "conflicts" => {
+            let mut rows = if let Some(id) = settings.server_id {
+                storage::conflicts(root, expected, id)?
+            } else {
+                vec![]
+            };
+            for row in &mut rows {
+                row["local_hash"] = json!(pts_storage::hash(
+                    serde_json::to_string(&row["local"]).unwrap().as_bytes()
+                ));
+            }
+            Ok(json!({"records":rows,"files":diary::conflicts(root,&settings)?}))
+        }
+        "resolve" => {
+            let server = settings
+                .server_id
+                .ok_or_else(|| error("Сервер не подключён"))?;
+            let snapshot = Remote::new(settings.clone())?.snapshot()?;
+            if storage::refresh_conflict(
+                root,
+                expected,
+                &snapshot,
+                params["kind"].as_str().unwrap_or(""),
+                params["id"].as_str().unwrap_or(""),
+            )? {
+                return Err(conflict(
+                    "Серверная версия изменилась. Повторите синхронизацию и сравните актуальные варианты",
+                ));
+            }
+            storage::resolve(
+                root,
+                expected,
+                server,
+                params["kind"].as_str().unwrap_or(""),
+                params["id"].as_str().unwrap_or(""),
+                params["local_hash"].as_str().unwrap_or(""),
+                params["choice"].as_str().unwrap_or(""),
+            )?;
+            Ok(json!({"resolved":true}))
+        }
+        _ => Err(ApiError::new(
+            ErrorCode::AccessDenied,
+            "Неизвестная операция синхронизации",
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    #[test]
+    fn settings_enforce_tls_and_never_expose_tokens() {
+        let mut settings = Settings {
+            origin: "http://example.org:8080".into(),
+            token: "private-key".into(),
+            allow_loopback_http: true,
+            ..Default::default()
+        };
+        assert!(validate(&mut settings).is_err());
+        settings.origin = "https://user:password@example.org".into();
+        assert!(validate(&mut settings).is_err());
+        settings.origin = "https://example.org/path".into();
+        assert!(validate(&mut settings).is_err());
+        settings.origin = "https://example.org:443".into();
+        validate(&mut settings).unwrap();
+        assert!(
+            !serde_json::to_string(&exposed(&settings))
+                .unwrap()
+                .contains("private-key")
+        );
+        settings.origin = "http://127.0.0.1:8080".into();
+        validate(&mut settings).unwrap();
+        settings.allow_loopback_http = false;
+        assert!(validate(&mut settings).is_err());
+    }
+    #[test]
+    fn private_settings_keep_key_on_blank_update_and_reject_stale_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = pts_storage::Store::new(dir.path()).unwrap();
+        let info = store.request("database.get", json!({})).unwrap();
+        let context = info["context"].as_str().unwrap();
+        let params = json!({"origin":"https://example.org","token":"private-key","ca_pem":"","diary_folder":""});
+        let result = request(dir.path(), context, "save", params).unwrap();
+        assert_eq!(result["has_token"], true);
+        assert!(result.get("token").is_none());
+        request(
+            dir.path(),
+            context,
+            "save",
+            json!({"origin":"https://example.org","token":""}),
+        )
+        .unwrap();
+        assert_eq!(load(dir.path()).unwrap().token, "private-key");
+        assert_eq!(
+            fs::metadata(dir.path().join("sync-settings.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o077,
+            0
+        );
+        assert!(request(dir.path(), "stale", "get", json!({})).is_err());
+    }
+}

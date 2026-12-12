@@ -21,7 +21,7 @@ import time
 import uuid
 
 
-TITLE = "Local Task Tracker — техническая основа"
+TITLE = "Personal Tracking System — техническая основа"
 SAVE_NAME = "Сохранить на устройстве"
 READ_NAMES = ("Прочитать сохранённое", "Отменить изменения и прочитать")
 TEXT_NAME = "Текст для сохранения"
@@ -96,7 +96,7 @@ class Harness:
             "input_mode": input_mode,
         }
         self.env = os.environ.copy()
-        self.env["LTT_DATA_DIR"] = str(data)
+        self.env["PTS_DATA_DIR"] = str(data)
         if backend != "auto":
             self.env["GDK_BACKEND"] = backend
         # Enable the platform's ordinary accessibility bridge, not a product hook.
@@ -162,7 +162,7 @@ class Harness:
         # Resolve only after the explicit final-component symlink check.
         self.data = self.data.resolve()
         self.data_ready = True
-        self.env["LTT_DATA_DIR"] = str(self.data)
+        self.env["PTS_DATA_DIR"] = str(self.data)
         self.result["data_dir"] = str(self.data)
         try:
             import gi
@@ -378,7 +378,7 @@ class Harness:
 
     def cli(self, command, timeout=8):
         result = subprocess.run(
-            [str(self.app), "--ltt-cli", command, "--data-dir", str(self.data)],
+            [str(self.app), "--pts-cli", command, "--data-dir", str(self.data)],
             env=self.env, stdin=subprocess.DEVNULL, capture_output=True,
             text=True, timeout=timeout,
         )

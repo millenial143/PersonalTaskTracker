@@ -9,6 +9,23 @@ struct TrackerState {
     executable: PathBuf,
 }
 
+#[tauri::command]
+async fn sync_request(
+    state: State<'_, TrackerState>,
+    expected_database: String,
+    method: String,
+    params: Value,
+) -> Result<Value, Value> {
+    let root = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        pts_service::sync::request(&root, &expected_database, &method, params).map_err(|error| {
+            serde_json::to_value(error).unwrap_or_else(|_| bridge_error("Ошибка синхронизации"))
+        })
+    })
+    .await
+    .map_err(|_| bridge_error("Ошибка фоновой синхронизации"))?
+}
+
 fn bridge_error(message: impl Into<String>) -> Value {
     json!({"code":"INTEGRATION_UNAVAILABLE", "message":message.into(), "field_errors":{}, "retryable":true, "request_id":null, "current":null})
 }
@@ -21,10 +38,10 @@ async fn tracker_bootstrap(
     let data_dir = state.data_dir.clone();
     let executable = state.executable.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        ltt_service::ensure_service(&executable, &data_dir).map_err(bridge_error)?;
+        pts_service::ensure_service(&executable, &data_dir).map_err(bridge_error)?;
         let params = expected_database
             .map_or_else(|| json!({}), |context| json!({"expected_database":context}));
-        ltt_service::tracker_request(&data_dir, "projects.list", params).map_err(|error| {
+        pts_service::tracker_request(&data_dir, "projects.list", params).map_err(|error| {
             serde_json::to_value(error).unwrap_or_else(|_| bridge_error("Ошибка службы"))
         })
     })
@@ -41,6 +58,7 @@ fn interface_method_allowed(method: &str) -> bool {
             | "tasks.get"
             | "tasks.create"
             | "tasks.update"
+            | "tasks.delete"
             | "tasks.reorder"
             | "dashboard.get"
             | "database.get"
@@ -75,9 +93,9 @@ async fn tracker_request(
         // Database recovery must work even when project bootstrap cannot read
         // a missing or invalid selected database.
         if method.starts_with("database.") {
-            ltt_service::ensure_service(&executable, &data_dir).map_err(bridge_error)?;
+            pts_service::ensure_service(&executable, &data_dir).map_err(bridge_error)?;
         }
-        ltt_service::tracker_request(&data_dir, &method, params).map_err(|error| {
+        pts_service::tracker_request(&data_dir, &method, params).map_err(|error| {
             serde_json::to_value(error).unwrap_or_else(|_| bridge_error("Ошибка службы"))
         })
     })
@@ -90,9 +108,9 @@ fn configuration(
     data_dir: &std::path::Path,
     profile_id: &str,
 ) -> Value {
-    json!({"mcpServers":{"local-task-tracker":{
+    json!({"mcpServers":{"personal-tracking-system":{
         "command": executable,
-        "args": ["--ltt-cli", "mcp", "--profile", profile_id, "--data-dir", data_dir.to_string_lossy()]
+        "args": ["--pts-cli", "mcp", "--profile", profile_id, "--data-dir", data_dir.to_string_lossy()]
     }}})
 }
 
@@ -108,7 +126,7 @@ async fn agent_configuration(
         let params = expected_database
             .map_or_else(|| json!({}), |context| json!({"expected_database":context}));
         let profiles =
-            ltt_service::tracker_request(&data_dir, "access.list", params).map_err(|error| {
+            pts_service::tracker_request(&data_dir, "access.list", params).map_err(|error| {
                 serde_json::to_value(error).unwrap_or_else(|_| bridge_error("Ошибка службы"))
             })?;
         if !profiles["profiles"].as_array().is_some_and(|profiles| {
@@ -129,7 +147,7 @@ async fn agent_configuration(
 async fn agent_test_service(state: State<'_, TrackerState>) -> Result<Value, Value> {
     let data_dir = state.data_dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        ltt_service::get_status(&data_dir)
+        pts_service::get_status(&data_dir)
             .map(|status| json!({"service_version": status.service_version}))
             .map_err(bridge_error)
     })
@@ -158,6 +176,76 @@ async fn choose_project_folder(app: tauri::AppHandle) -> Result<Option<String>, 
     .map_err(|error| format!("Не удалось открыть выбор папки: {error}"))?
 }
 
+fn checked_project_folder(view: &Value, project_id: &str) -> Result<PathBuf, Value> {
+    if view["project_id"].as_str() != Some(project_id) {
+        return Err(bridge_error("Служба вернула другой проект"));
+    }
+    let path = PathBuf::from(view["canonical_path"].as_str().unwrap_or(""));
+    if path.as_os_str().is_empty() {
+        return Err(bridge_error("У личного проекта нет папки"));
+    }
+    let metadata = std::fs::symlink_metadata(&path)
+        .map_err(|error| bridge_error(format!("Папка проекта недоступна: {error}")))?;
+    if !path.is_absolute()
+        || !metadata.is_dir()
+        || metadata.file_type().is_symlink()
+        || path
+            .canonicalize()
+            .map_err(|error| bridge_error(error.to_string()))?
+            != path
+    {
+        return Err(bridge_error(
+            "Папка проекта перемещена или недоступна. Подключите актуальную папку",
+        ));
+    }
+    Ok(path)
+}
+
+fn folder_command(path: &std::path::Path) -> std::process::Command {
+    let mut command = std::process::Command::new("xdg-open");
+    // The verified absolute path is one argument; project names are never shell code.
+    command
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    command
+}
+
+#[tauri::command]
+async fn open_project_folder(
+    state: State<'_, TrackerState>,
+    project_id: String,
+    expected_database: Option<String>,
+) -> Result<(), Value> {
+    let data_dir = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let context = expected_database
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| bridge_error("Обновите выбранную базу перед открытием папки"))?;
+        let view = pts_service::tracker_request(
+            &data_dir,
+            "projects.get",
+            json!({"project_id":project_id,"expected_database":context}),
+        )
+        .map_err(|error| {
+            serde_json::to_value(error).unwrap_or_else(|_| bridge_error("Ошибка службы"))
+        })?;
+        let path = checked_project_folder(&view, &project_id)?;
+        let status = folder_command(&path).status().map_err(|error| {
+            bridge_error(format!("Не удалось открыть файловый менеджер: {error}"))
+        })?;
+        if !status.success() {
+            return Err(bridge_error(
+                "Файловый менеджер не смог открыть папку проекта",
+            ));
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|error| bridge_error(error.to_string()))?
+}
+
 #[tauri::command]
 async fn choose_database_file(
     app: tauri::AppHandle,
@@ -167,10 +255,10 @@ async fn choose_database_file(
         return Err("Неизвестный режим выбора базы".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let picker = app
-            .dialog()
-            .file()
-            .add_filter("База Local Task Tracker", &["sqlite3", "sqlite", "db"]);
+        let picker = app.dialog().file().add_filter(
+            "База Personal Tracking System",
+            &["sqlite3", "sqlite", "db"],
+        );
         let selected = match mode.as_str() {
             "open" => picker.set_title("Открыть базу задач").blocking_pick_file(),
             "create" => picker
@@ -198,9 +286,12 @@ async fn choose_database_file(
 
 fn main() {
     let mut arguments: Vec<OsString> = std::env::args_os().collect();
-    if arguments.get(1).is_some_and(|arg| arg == "--ltt-cli") {
+    if arguments
+        .get(1)
+        .is_some_and(|arg| arg == "--pts-cli" || arg == "--ltt-cli")
+    {
         arguments.remove(1);
-        if let Err(error) = ltt_service::run_cli(arguments) {
+        if let Err(error) = pts_service::run_cli(arguments) {
             eprintln!("{error}");
             std::process::exit(1);
         }
@@ -209,14 +300,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let data_dir = match std::env::var_os("LTT_DATA_DIR") {
-                Some(path) if !path.is_empty() => PathBuf::from(path),
-                Some(_) => return Err("LTT_DATA_DIR не может быть пустым".into()),
-                None => app.path().data_dir()?.join("ltt-stage2"),
-            };
-            if !data_dir.is_absolute() {
-                return Err("LTT_DATA_DIR должен быть абсолютным путём".into());
-            }
+            let data_dir = pts_service::default_data_dir().map_err(std::io::Error::other)?;
             let executable = match std::env::var_os("APPIMAGE") {
                 Some(path) => {
                     let path = PathBuf::from(path);
@@ -236,15 +320,17 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            sync_request,
             tracker_bootstrap,
             tracker_request,
             agent_configuration,
             agent_test_service,
             choose_project_folder,
+            open_project_folder,
             choose_database_file
         ])
         .run(tauri::generate_context!())
-        .expect("Не удалось запустить окно Local Task Tracker");
+        .expect("Не удалось запустить окно Personal Tracking System");
 }
 
 #[cfg(test)]
@@ -253,6 +339,7 @@ mod tests {
     fn overview_is_readable_without_exposing_other_service_commands() {
         assert!(super::interface_method_allowed("dashboard.get"));
         assert!(super::interface_method_allowed("tasks.update"));
+        assert!(super::interface_method_allowed("tasks.delete"));
         assert!(super::interface_method_allowed("database.open"));
         assert!(super::interface_method_allowed("instructions.apply"));
         assert!(!super::interface_method_allowed("files.write"));
@@ -262,21 +349,65 @@ mod tests {
     }
     use super::*;
     #[test]
+    fn folder_open_uses_one_literal_argument_and_rejects_personal_or_wrong_project() {
+        let path = std::path::Path::new("/tmp/Проект с пробелами;$(touch no)");
+        let command = folder_command(path);
+        assert_eq!(command.get_program(), "xdg-open");
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            vec![path.as_os_str()]
+        );
+        assert!(
+            checked_project_folder(&json!({"project_id":"one","canonical_path":""}), "one")
+                .is_err()
+        );
+        assert!(
+            checked_project_folder(
+                &json!({"project_id":"other","canonical_path":"/tmp"}),
+                "one"
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn folder_open_rejects_missing_files_and_symlinks() {
+        let root = std::env::temp_dir().join(format!(
+            "pts-open-folder-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let view = |path: &std::path::Path| json!({"project_id":"one","canonical_path":path});
+        assert_eq!(checked_project_folder(&view(&root), "one").unwrap(), root);
+        let file = root.join("file");
+        std::fs::write(&file, "text").unwrap();
+        assert!(checked_project_folder(&view(&file), "one").is_err());
+        assert!(checked_project_folder(&view(&root.join("missing")), "one").is_err());
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        assert!(checked_project_folder(&view(&link), "one").is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+    #[test]
     fn client_configuration_keeps_paths_as_arguments_and_contains_no_credential() {
         let config = configuration(
-            std::path::Path::new("/home/user/Мои приложения/Local Task Tracker.AppImage"),
+            std::path::Path::new("/home/user/Мои приложения/Personal Tracking System.AppImage"),
             std::path::Path::new("/home/user/Мои данные"),
             "79b85c73-2137-4550-9da2-e1b3e87d56fc",
         );
-        let server = &config["mcpServers"]["local-task-tracker"];
+        let server = &config["mcpServers"]["personal-tracking-system"];
         assert_eq!(
             server["command"],
-            "/home/user/Мои приложения/Local Task Tracker.AppImage"
+            "/home/user/Мои приложения/Personal Tracking System.AppImage"
         );
         assert_eq!(
             server["args"],
             json!([
-                "--ltt-cli",
+                "--pts-cli",
                 "mcp",
                 "--profile",
                 "79b85c73-2137-4550-9da2-e1b3e87d56fc",

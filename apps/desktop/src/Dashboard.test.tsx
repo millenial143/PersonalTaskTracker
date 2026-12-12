@@ -12,7 +12,7 @@ const timestamp = '2026-12-01T10:00:00Z';
 const personalId = 'c0d45116-cba7-4a46-903e-5a6bf80661f4';
 const projectId = '64f54ed3-43be-4c7e-afad-bf7cc3038925';
 function project(id: string, name: string): ProjectView { return { project_id: id, name, canonical_path: `/tmp/${name}`, availability: 'available', etag: 'project', diagnostics: [], project: { schema_version: 1, id, name, description: '', created_at: timestamp, updated_at: timestamp, archived_at: null, revision: 1 } }; }
-function task(title: string, owner = personalId): TaskView { return { task: { schema_version: 2, id: crypto.randomUUID(), project_id: owner, parent_task_id: null, title, description: '', status: 'doing', priority: 'none', planned_on: null, due: null, tags: [], checklist: [], file_links: [], source: null, created_at: timestamp, updated_at: timestamp, completed_at: null, deleted_at: null, revision: 1, extensions: {} }, etag: 'one', availability: 'available', committed: true, index_pending: false }; }
+function task(title: string, owner = personalId): TaskView { return { task: { schema_version: 2, id: crypto.randomUUID(), project_id: owner, parent_task_id: null, title, description: '', outcome: '', status: 'doing', priority: 'none', planned_on: null, due: null, tags: [], checklist: [], file_links: [], source: null, created_at: timestamp, updated_at: timestamp, completed_at: null, deleted_at: null, revision: 1, extensions: {} }, etag: 'one', availability: 'available', committed: true, index_pending: false }; }
 let projects: ProjectView[];
 let tasks: TaskView[];
 function dashboard(items = tasks, key = 'doing'): Dashboard { return { sections: items.length ? [{ key, tasks: structuredClone(items), count: items.length }] : [], total: items.length, partial: false, diagnostics: [], next_cursor: null }; }
@@ -55,7 +55,7 @@ describe('P04 common task overview', () => {
     expect(screen.getByRole('checkbox', { name: 'Отменённые' })).toBeChecked();
   });
   it('completes only the selected owner task and refreshes the overview; checkbox does not open a card', async () => {
-    const user = userEvent.setup(); mount(); const original = tasks[1];
+    tasks[1].task.outcome = 'Готово'; const user = userEvent.setup(); mount(); const original = tasks[1];
     await user.click(await screen.findByRole('checkbox', { name: 'Завершить: Работа проекта' }));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Работа проекта' })).not.toBeInTheDocument());
     expect(api.updateTask).toHaveBeenCalledWith(expect.objectContaining({ task: expect.objectContaining({ project_id: projectId, id: original.task.id }) }), true, expect.any(String));
@@ -70,7 +70,7 @@ describe('P04 common task overview', () => {
     expect(screen.getByRole('textbox', { name: 'Описание' })).toHaveValue('Мой черновик');
     await user.click(screen.getByRole('button', { name: 'Сохранить изменения' }));
     await waitFor(() => expect(api.patchTask).toHaveBeenCalled());
-    await user.click(screen.getByRole('button', { name: 'Назад: Сегодня' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Сегодня' })).toBeVisible();
     await screen.findByRole('button', { name: 'Работа проекта' });
     expect(api.getDashboard.mock.calls.length).toBeGreaterThan(1);
   });
@@ -87,7 +87,7 @@ describe('P04 common task overview', () => {
   });
   it('merges section pagination without duplicates and shows partial diagnostics', async () => {
     api.getDashboard.mockImplementation(async (query: DashboardQuery) => query.cursor ? dashboard([tasks[1]]) : { ...dashboard([tasks[0]]), next_cursor: 'page-two', partial: true, diagnostics: [{ code: 'IO_ERROR', message: 'Диск недоступен', path: '/tmp/offline' }] });
-    const user = userEvent.setup(); mount(); await user.click(await screen.findByRole('button', { name: 'Загрузить ещё задачи' }));
+    const user = userEvent.setup(); mount(); await user.click(await screen.findByRole('button', { name: 'Загрузить следующие задачи' }));
     await screen.findByRole('button', { name: 'Работа проекта' });
     expect(screen.getAllByRole('heading', { name: 'В работе' })).toHaveLength(1);
     expect(screen.getByText(/Показана доступная часть/)).toBeVisible();
@@ -113,7 +113,7 @@ describe('P04 common task overview', () => {
     await user.click(screen.getByRole('checkbox', { name: 'Архивные проекты' }));
     await user.click(screen.getByRole('button', { name: 'Предстоящие' }));
     expect(await screen.findByRole('heading', { name: /2 января 2030/ })).toBeVisible();
-    expect(api.getDashboard).toHaveBeenLastCalledWith({ view: 'upcoming', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, limit: 100 });
+    expect(api.getDashboard).toHaveBeenLastCalledWith({ view: 'upcoming', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, limit: 20 });
     expect(screen.queryByRole('checkbox', { name: 'Архивные проекты' })).not.toBeInTheDocument();
   });
   it('does not claim there are no tasks when every result is unavailable', async () => {

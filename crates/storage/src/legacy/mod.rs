@@ -10,7 +10,7 @@ mod task_order_tests;
 mod user_task_tests;
 use queries::compare_tasks;
 // Local file store. Fresh reads; full backup/recovery remains P05.
-use ltt_domain::*;
+use pts_domain::*;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -507,7 +507,7 @@ fn make_project(root: &Path, name: String) -> Result<Project> {
     }
     let project = Project::new(name);
     project.validate()?;
-    let staging = root.join(format!(".ltt-init-{}", Uuid::new_v4()));
+    let staging = root.join(format!(".pts-init-{}", Uuid::new_v4()));
     mkdir(&staging)?;
     let result = (|| {
         mkdir(&staging.join("tasks"))?;
@@ -673,6 +673,7 @@ impl Store {
         });
         match result {
             Ok((p, etag, availability)) => ProjectView {
+                parent_project_id: None,
                 project: Some(p.clone()),
                 project_id: p.id,
                 canonical_path: e.canonical_path.clone(),
@@ -682,6 +683,7 @@ impl Store {
                 diagnostics: vec![],
             },
             Err(error) => ProjectView {
+                parent_project_id: None,
                 project: None,
                 project_id: e.project_id,
                 canonical_path: e.canonical_path.clone(),
@@ -1000,6 +1002,7 @@ impl Store {
                 registry.revision += 1;
             }
             let result = ProjectView {
+                parent_project_id: None,
                 project: Some(project.clone()),
                 project_id: project.id,
                 canonical_path: input.path,
@@ -1411,7 +1414,7 @@ mod tests {
         let (root, store, id) = setup();
         let task=store.request("tasks.create",json!({"request_id":Uuid::new_v4(),"project_id":id,"title":"  Кириллица ✓  ","extensions":{"custom":{"x":7}}})).unwrap();
         assert_eq!(task["task"]["title"], "Кириллица ✓");
-        let done=store.request("tasks.update",json!({"request_id":Uuid::new_v4(),"project_id":id,"task_id":task["task"]["id"],"expected_etag":task["etag"],"patch":{"status":"done"}})).unwrap();
+        let done=store.request("tasks.update",json!({"request_id":Uuid::new_v4(),"project_id":id,"task_id":task["task"]["id"],"expected_etag":task["etag"],"patch":{"status":"done","outcome":"Проверено"}})).unwrap();
         assert_eq!(done["task"]["revision"], 2);
         assert!(done["task"]["completed_at"].is_string());
         assert_eq!(done["task"]["extensions"], task["task"]["extensions"]);
@@ -1432,7 +1435,7 @@ mod tests {
         let mut raw = fs::read(&path).unwrap();
         raw.push(b'\n');
         fs::write(&path, &raw).unwrap();
-        let e=store.request("tasks.update",json!({"request_id":Uuid::new_v4(),"project_id":id,"task_id":task["task"]["id"],"expected_etag":task["etag"],"patch":{"status":"done"}})).unwrap_err();
+        let e=store.request("tasks.update",json!({"request_id":Uuid::new_v4(),"project_id":id,"task_id":task["task"]["id"],"expected_etag":task["etag"],"patch":{"status":"done","outcome":"Проверено"}})).unwrap_err();
         assert_eq!(code(e), "CONFLICT");
         assert_eq!(fs::read(path).unwrap(), raw);
     }
@@ -1711,7 +1714,7 @@ mod tests {
                 .join(format!("{}.json", task["task"]["id"].as_str().unwrap()));
             let before = fs::read(&path).unwrap();
             let request_id = Uuid::new_v4();
-            let req = json!({"request_id":request_id,"project_id":id,"task_id":task["task"]["id"],"expected_etag":task["etag"],"patch":{"status":"done"}});
+            let req = json!({"request_id":request_id,"project_id":id,"task_id":task["task"]["id"],"expected_etag":task["etag"],"patch":{"status":"done","outcome":"Проверено"}});
             let result = store.request("tasks.update", req.clone()).unwrap();
             let receipt = root.path().join("journal").join(format!(
                 "{}.json",

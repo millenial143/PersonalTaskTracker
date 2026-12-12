@@ -621,7 +621,7 @@ mod tests {
             "СТРОКА Straße",
             json!({"planned_on":"2026-12-01","due":{"kind":"date","date":"2026-12-02"}}),
         );
-        let updated=store.request("tasks.update",json!({"project_id":id,"task_id":task["task"]["id"],"expected_etag":task["etag"],"request_id":Uuid::new_v4(),"patch":{"status":"done","due":null}})).unwrap();
+        let updated=store.request("tasks.update",json!({"project_id":id,"task_id":task["task"]["id"],"expected_etag":task["etag"],"request_id":Uuid::new_v4(),"patch":{"status":"done","outcome":"Проверено","due":null}})).unwrap();
         assert!(updated["task"]["due"].is_null());
         assert_eq!(updated["task"]["planned_on"], "2026-12-01");
         let list = store
@@ -683,7 +683,7 @@ mod tests {
             json!({"file_links":[{"path":"linked.txt","label":"file"}]}),
         );
         fs::remove_file(&file).unwrap();
-        let updated=store.request("tasks.update",json!({"project_id":id,"task_id":task["task"]["id"],"expected_etag":task["etag"],"request_id":Uuid::new_v4(),"patch":{"status":"done"}}));
+        let updated=store.request("tasks.update",json!({"project_id":id,"task_id":task["task"]["id"],"expected_etag":task["etag"],"request_id":Uuid::new_v4(),"patch":{"status":"done","outcome":"Проверено"}}));
         assert!(updated.is_ok());
     }
 }

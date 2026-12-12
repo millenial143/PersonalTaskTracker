@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import stat
 import subprocess
@@ -18,7 +19,9 @@ import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
-IMAGE_GLOB = "Local Task Tracker_*_amd64.AppImage"
+IMAGE_GLOB = "Personal Tracking System_*_amd64.AppImage"
+LEGACY_IMAGE_GLOB = "Local Task Tracker_*_amd64.AppImage"
+BINARY_NAMES = {"pts", "pts-desktop", "ltt", "ltt-desktop"}
 MAX_APPIMAGE_RUNTIME = 8 * 1024 * 1024
 
 
@@ -48,27 +51,40 @@ class Manager:
 
     def data_dir(self, dev=False, environ=None):
         env = self.env if environ is None else environ
-        if "LTT_DATA_DIR" in env:
-            value = env["LTT_DATA_DIR"]
+        override = "PTS_DATA_DIR" if "PTS_DATA_DIR" in env else "LTT_DATA_DIR" if "LTT_DATA_DIR" in env else None
+        if override:
+            value = env[override]
             if not value:
-                raise CommandError("LTT_DATA_DIR не может быть пустым")
+                raise CommandError(f"{override} не может быть пустым")
             path = Path(value)
         else:
-            base = env.get("XDG_DATA_HOME") or str(Path(env.get("HOME", str(Path.home()))) / ".local/share")
-            path = Path(base) / ("ltt-dev" if dev else "ltt-stage2")
+            base = Path(env.get("XDG_DATA_HOME") or str(Path(env.get("HOME", str(Path.home()))) / ".local/share"))
+            path = base / ("pts-dev" if dev else "pts-stage2")
+            legacy = base / ("ltt-dev" if dev else "ltt-stage2")
+            if not path.exists() and legacy.exists():
+                path = legacy
         if not path.is_absolute():
-            raise CommandError("Папка данных должна быть абсолютной: LTT_DATA_DIR / XDG_DATA_HOME")
+            raise CommandError("Папка данных должна быть абсолютной: PTS_DATA_DIR / XDG_DATA_HOME")
         return path.resolve()
 
     def command(self, args, *, env=None):
         print("→ " + " ".join(str(arg) for arg in args), flush=True)
         subprocess.run([str(arg) for arg in args], cwd=self.root, env=env or self.env, check=True)
 
+    def bundle_images(self):
+        return [*self.bundle.glob(IMAGE_GLOB), *self.bundle.glob(LEGACY_IMAGE_GLOB)]
+
+    @staticmethod
+    def cli_marker(image):
+        # Old retained AppImages must not receive an unknown flag and open a GUI.
+        name = Path(image).resolve().name
+        return "--pts-cli" if name in {"pts", "pts-desktop"} or name.startswith(("Personal Tracking System_", "Personal_Tracking_System_")) else "--ltt-cli"
+
     def image_candidates(self):
         paths = [self.current, self.previous]
         version = json.loads((self.root / "package.json").read_text())["version"]
-        paths.append(self.bundle / f"Local Task Tracker_{version}_amd64.AppImage")
-        for directory, pattern in [(self.bundle, IMAGE_GLOB), (self.releases, "*.AppImage"), (self.artifacts, "*.AppImage")]:
+        paths.append(self.bundle / f"Personal Tracking System_{version}_amd64.AppImage")
+        for directory, pattern in [(self.bundle, IMAGE_GLOB), (self.bundle, LEGACY_IMAGE_GLOB), (self.releases, "*.AppImage"), (self.artifacts, "*.AppImage")]:
             paths.extend(sorted(directory.glob(pattern), key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True))
         seen = set()
         for path in paths:
@@ -206,7 +222,7 @@ class Manager:
 
     def build(self, verbose=False):
         with self.build_lock():
-            aliases = {p.name: p.resolve() for p in self.bundle.glob(IMAGE_GLOB) if p.exists()}
+            aliases = {p.name: p.resolve() for p in self.bundle_images() if p.exists()}
             old_previous = self.previous.resolve() if self.previous.exists() else None
             published = None
             try:
@@ -215,7 +231,7 @@ class Manager:
                 prior = None
             try:
                 # Move every regular package away before Tauri clears its bundle directory.
-                for path in list(self.bundle.glob(IMAGE_GLOB)):
+                for path in list(self.bundle_images()):
                     if path.is_file() and not path.is_symlink():
                         old = path.resolve()
                         saved = self.archive(path)
@@ -233,7 +249,7 @@ class Manager:
             try:
                 # A packager may write through an existing output symlink rather
                 # than unlink it. Never expose an archived backing inode there.
-                for path in self.bundle.glob(IMAGE_GLOB):
+                for path in self.bundle_images():
                     if path.is_symlink():
                         path.unlink()
                 command = ["npm", "run", "tauri:build", "--"]
@@ -246,7 +262,7 @@ class Manager:
                 else:
                     self.command([*command, "--", "--locked"])
                 version = json.loads((self.root / "package.json").read_text())["version"]
-                built = self.bundle / f"Local Task Tracker_{version}_amd64.AppImage"
+                built = self.bundle / f"Personal Tracking System_{version}_amd64.AppImage"
                 if built.is_symlink() or not built.is_file() or built.stat().st_size == 0 or not os.access(built, os.X_OK):
                     raise CommandError("Сборщик не создал новый исполняемый AppImage")
                 published = self.archive(built)
@@ -259,7 +275,7 @@ class Manager:
                 print(f"Сборка готова: {self.current}\nЗапуск: ./run.sh; обновить открытое окно: ./restart.sh")
             except BaseException:
                 # Do not let incomplete output become a fallback runnable release.
-                for path in self.bundle.glob(IMAGE_GLOB):
+                for path in self.bundle_images():
                     if path.is_file() and not path.is_symlink():
                         failed = self.artifacts / "failed"
                         failed.mkdir(parents=True, exist_ok=True)
@@ -297,7 +313,7 @@ class Manager:
             argv = (path / "cmdline").read_bytes().split(b"\0")
             argv = [os.fsdecode(arg) for arg in argv if arg]
             executable = os.readlink(path / "exe").removesuffix(" (deleted)")
-            if not argv or Path(argv[0]).name not in {"ltt-desktop", "ltt"} or Path(executable).name not in {"ltt-desktop", "ltt"}:
+            if not argv or Path(argv[0]).name not in BINARY_NAMES or Path(executable).name not in BINARY_NAMES:
                 return None
             env = dict(os.fsdecode(value).split("=", 1) for value in (path / "environ").read_bytes().split(b"\0") if b"=" in value)
             app = env.get("APPIMAGE", "")
@@ -306,9 +322,9 @@ class Manager:
             if not (from_repo or from_image):
                 return None
             args = argv[1:]
-            if args[:1] == ["--ltt-cli"]:
+            if args[:1] in (["--pts-cli"], ["--ltt-cli"]):
                 args = args[1:]
-            if not args and Path(argv[0]).name == "ltt-desktop":
+            if not args and Path(argv[0]).name in {"pts-desktop", "ltt-desktop"}:
                 kind, data = "gui", self.data_dir(environ=env)
             elif len(args) == 3 and args[0] == "service" and args[1] == "--data-dir" and Path(args[2]).is_absolute():
                 kind, data = "service", Path(args[2]).resolve()
@@ -325,6 +341,65 @@ class Manager:
     def processes(self, data):
         return [p for item in Path("/proc").iterdir() if item.name.isdigit() and (p := self.process(item.name)) and p.data == data]
 
+    def mcp_processes(self, proc=Path("/proc")):
+        """Inventory only: never start/stop a bridge or read its credentials."""
+        result = []
+        for path in sorted(proc.iterdir()):
+            if not path.name.isdigit():
+                continue
+            try:
+                if path.stat().st_uid != os.getuid():
+                    continue
+                argv = [os.fsdecode(arg) for arg in (path / "cmdline").read_bytes().split(b"\0") if arg]
+                executable = os.readlink(path / "exe")
+                binary = executable.removesuffix(" (deleted)")
+                if not argv or Path(argv[0]).name not in BINARY_NAMES or Path(binary).name not in BINARY_NAMES:
+                    continue
+                args = argv[1:]
+                if args[:1] in (["--pts-cli"], ["--ltt-cli"]):
+                    args = args[1:]
+                if not args or args[0] != "mcp":
+                    continue
+                options = args[1:]
+                if len(options) % 2 or any(key not in {"--profile", "--data-dir"} for key in options[::2]):
+                    continue
+                options = dict(zip(options[::2], options[1::2]))
+                if "--profile" not in options:
+                    continue
+                app = next((os.fsdecode(item[len(b"APPIMAGE="):]) for item in (path / "environ").read_bytes().split(b"\0") if item.startswith(b"APPIMAGE=")), None)
+                from_image = app and Path(app).is_absolute() and Path(app).resolve().is_relative_to(self.root) and app.endswith(".AppImage") and "/.mount_" in binary
+                if not (Path(binary).is_relative_to(self.root) or from_image):
+                    continue
+                fields = (path / "stat").read_text().rsplit(")", 1)[1].split()
+                if fields[0] == "Z":
+                    continue
+                started = fields[19]
+                version = None
+                # Pin the running executable inode, not an AppImage alias that a build
+                # may already have repointed. --version exits before any service code.
+                try:
+                    fd = os.open(path / "exe", os.O_RDONLY)
+                except OSError:
+                    fd = None
+                if fd is not None:
+                    try:
+                        if os.readlink(f"/proc/self/fd/{fd}") != executable:
+                            continue
+                        try:
+                            response = subprocess.run([f"/proc/self/fd/{fd}", "--ltt-cli" if Path(binary).name.startswith("ltt") else "--pts-cli", "--version"], pass_fds=(fd,), capture_output=True, text=True, timeout=3, cwd=self.root)
+                            if response.returncode == 0 and re.fullmatch(r"(?:pts|ltt) [0-9]+\.[0-9]+\.[0-9]+(?:[-+][\w.-]+)?\n?", response.stdout):
+                                version = response.stdout.strip().split(" ", 1)[1]
+                        except (OSError, subprocess.SubprocessError):
+                            pass
+                    finally:
+                        os.close(fd)
+                if (path / "stat").read_text().rsplit(")", 1)[1].split()[19] != started or os.readlink(path / "exe") != executable:
+                    continue
+                result.append({"pid": int(path.name), "executable": executable, "appimage": app, "data_dir": options.get("--data-dir"), "version": version})
+            except (OSError, ValueError, IndexError):
+                continue  # Exited or inaccessible processes must not break status.
+        return result
+
     def terminate_gui(self, process):
         if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
             raise CommandError("Для безопасной остановки GUI нужны Linux pidfd и Python 3.9+")
@@ -340,13 +415,13 @@ class Manager:
             os.close(fd)
 
     def cli(self, image, data, command):
-        return subprocess.run([str(image), "--ltt-cli", command, "--data-dir", str(data)], cwd=self.root, env=self.env, capture_output=True, text=True, timeout=15)
+        return subprocess.run([str(image), self.cli_marker(image), command, "--data-dir", str(data)], cwd=self.root, env=self.env, capture_output=True, text=True, timeout=15)
 
     def service(self, data):
         errors = []
         # A development service can be newer than the last packaged release.
         candidates = [*self.image_candidates()]
-        candidates.extend(path for path in [self.root / "target/debug/ltt", self.root / "target/debug/ltt-desktop"] if path.is_file() and os.access(path, os.X_OK))
+        candidates.extend(path for path in [self.root / "target/debug/pts", self.root / "target/debug/pts-desktop", self.root / "target/debug/ltt", self.root / "target/debug/ltt-desktop"] if path.is_file() and os.access(path, os.X_OK))
         for image in candidates:
             response = self.cli(image, data, "status")
             if response.returncode == 0:
@@ -395,7 +470,7 @@ class Manager:
             meta = os.fstat(fd)
             if not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.getuid() or stat.S_IMODE(meta.st_mode) & 0o077:
                 raise CommandError(f"Небезопасный файл лога: {log_path}")
-            env = dict(self.env, LTT_DATA_DIR=str(data))
+            env = dict(self.env, PTS_DATA_DIR=str(data), LTT_DATA_DIR=str(data))
             gui = subprocess.Popen([str(image)], cwd=self.root, env=env, stdin=subprocess.DEVNULL, stdout=fd, stderr=fd, start_new_session=True)
         finally:
             os.close(fd)
@@ -443,15 +518,18 @@ class Manager:
                 raise CommandError("Служба ещё завершает работу; повторите позже")
         print(f"Окно и служба остановлены. Данные сохранены: {data}")
 
-    def status(self, data):
+    def status(self, data, mcp=False):
         image, info = self.service(data)
-        if not image:
+        if not image and not mcp:
             raise CommandError(f"Служба не отвечает: {info}")
         try:
             available_appimage = str(self.image())
         except CommandError:
             available_appimage = None
-        print(json.dumps({"available_appimage": available_appimage, **info}, ensure_ascii=False, indent=2))
+        report = {"available_appimage": available_appimage, **(info if image else {"service_error": info})}
+        if mcp:
+            report["mcp_processes"] = self.mcp_processes()
+        print(json.dumps(report, ensure_ascii=False, indent=2))
 
     def check(self, quick=False):
         commands = [[sys.executable, "scripts/test_manage.py"], ["npm", "run", "check"], ["cargo", "fmt", "--all", "--", "--check"], [sys.executable, "scripts/generate_contracts.py", "--check"]]
@@ -463,22 +541,29 @@ class Manager:
     def dev(self):
         data = self.data_dir(dev=True)
         print(f"Режим разработки. Отдельные данные: {data}\nCtrl+C завершает запуск разработки.", flush=True)
-        self.command(["npm", "run", "tauri:dev"], env=dict(self.env, LTT_DATA_DIR=str(data)))
+        self.command(["npm", "run", "tauri:dev"], env=dict(self.env, PTS_DATA_DIR=str(data), LTT_DATA_DIR=str(data)))
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Управление Local Task Tracker из папки проекта. Зависимости не устанавливаются автоматически.")
+    parser = argparse.ArgumentParser(description="Управление Personal Tracking System из папки проекта. Зависимости не устанавливаются автоматически.")
     sub = parser.add_subparsers(dest="action", required=True)
-    descriptions = {"run": "Открыть готовую сборку", "restart": "Закрыть окно и службу выбранного хранилища, затем открыть актуальную сборку", "stop": "Остановить окно и службу выбранного хранилища", "status": "Показать состояние службы", "build": "Собрать AppImage и сохранить предыдущую сборку", "check": "Выполнить проверки без изменения пользовательских задач", "dev": "Запустить разработку с отдельными данными ltt-dev"}
+    descriptions = {"run": "Открыть готовую сборку", "restart": "Закрыть окно и службу выбранного хранилища, затем открыть актуальную сборку", "stop": "Остановить окно и службу выбранного хранилища", "status": "Показать состояние службы", "build": "Собрать AppImage и сохранить предыдущую сборку", "check": "Выполнить проверки без изменения пользовательских задач", "dev": "Запустить разработку с отдельными данными pts-dev"}
     for action, description in descriptions.items():
         child = sub.add_parser(action, help=description, description=description)
+        if action in {"run", "restart", "stop", "status"}:
+            child.add_argument("--data-dir", metavar="ABS", help="Абсолютная папка данных; переопределяет PTS_DATA_DIR")
         if action == "build":
             child.add_argument("--verbose", action="store_true", help="Подробный вывод сборки и упаковки Tauri")
         if action == "check":
             child.add_argument("--quick", action="store_true", help="Только тесты скриптов, TypeScript, форматирование и контракты")
+        if action == "status":
+            child.add_argument("--mcp", action="store_true", help="Также показать процессы MCP и версии их загруженных бинарников без перезапуска")
     args = parser.parse_args(argv)
     manager = Manager()
     try:
+        if getattr(args, "data_dir", None) is not None:
+            manager.env["PTS_DATA_DIR"] = args.data_dir
+            manager.data_dir()  # Validate before any process or filesystem action.
         if args.action == "build":
             manager.build(verbose=args.verbose)
         elif args.action == "check":
@@ -486,7 +571,7 @@ def main(argv=None):
         elif args.action == "dev":
             manager.dev()
         elif args.action == "status":
-            manager.status(manager.data_dir())
+            manager.status(manager.data_dir(), mcp=args.mcp)
         else:
             data = manager.data_dir()
             with manager.runtime_lock(data):

@@ -1,0 +1,5 @@
+/compose.yaml
+/.env
+/runtime.env
+/Caddyfile
+/whisper-ca.crt

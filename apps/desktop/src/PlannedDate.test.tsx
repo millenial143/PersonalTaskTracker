@@ -11,7 +11,7 @@ const api = vi.hoisted(() => ({ getTask: vi.fn(), patchTask: vi.fn() }));
 vi.mock('./bridge', async importOriginal => ({ ...await importOriginal<typeof import('./bridge')>(), ...api }));
 const stamp = '2026-12-01T10:00:00Z';
 function fixture(): TaskView {
-  return { task: { schema_version: 2, id: '8066db64-dfb4-40e1-9af0-1436aa7518fb', project_id: 'cfef9fea-0514-4770-a1b1-d298d80c0246', parent_task_id: null, title: 'Планировать подготовку', description: '', status: 'todo', priority: 'none', planned_on: null, due: { kind: 'date', date: '2026-12-10' }, tags: [], checklist: [], file_links: [], source: null, created_at: stamp, updated_at: stamp, completed_at: null, deleted_at: null, revision: 1, extensions: {} }, etag: 'initial', availability: 'available', committed: true, index_pending: false };
+  return { task: { schema_version: 2, id: '8066db64-dfb4-40e1-9af0-1436aa7518fb', project_id: 'cfef9fea-0514-4770-a1b1-d298d80c0246', parent_task_id: null, title: 'Планировать подготовку', description: '', outcome: '', status: 'todo', priority: 'none', planned_on: null, due: { kind: 'date', date: '2026-12-10' }, tags: [], checklist: [], file_links: [], source: null, created_at: stamp, updated_at: stamp, completed_at: null, deleted_at: null, revision: 1, extensions: {} }, etag: 'initial', availability: 'available', committed: true, index_pending: false };
 }
 let stored: TaskView;
 function mount(options: { canWrite?: boolean; timezone?: string; backLabel?: string } = {}) {

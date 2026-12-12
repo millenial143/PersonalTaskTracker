@@ -7,6 +7,14 @@ use std::collections::{BTreeMap, HashSet};
 use unicode_casefold::UnicodeCaseFold;
 use uuid::Uuid;
 
+/// Read a PTS task flag with legacy LTT fallback. An explicit PTS value wins.
+pub fn task_extension_flag(extensions: &Map<String, Value>, name: &str) -> Option<bool> {
+    extensions
+        .get(&format!("pts.{name}"))
+        .or_else(|| extensions.get(&format!("ltt.{name}")))
+        .and_then(Value::as_bool)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ErrorCode {
@@ -68,6 +76,12 @@ fn require_fields(schema: &mut schemars::Schema) {
     if let Some(props) = schema.get("properties").and_then(Value::as_object) {
         let names = props.keys().cloned().map(Value::String).collect();
         schema.insert("required".into(), Value::Array(names));
+    }
+}
+fn project_view_fields(schema: &mut schemars::Schema) {
+    require_fields(schema);
+    if let Some(Value::Array(required)) = schema.get_mut("required") {
+        required.retain(|name| name.as_str() != Some("parent_project_id"));
     }
 }
 
@@ -253,6 +267,9 @@ pub struct Task {
     pub parent_task_id: Option<Uuid>,
     pub title: String,
     pub description: String,
+    /// Plain-text result of completed work; absent in historical v2 records.
+    #[serde(default)]
+    pub outcome: String,
     pub status: TaskStatus,
     pub priority: Priority,
     pub planned_on: Option<String>,
@@ -285,11 +302,14 @@ pub struct Diagnostic {
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-#[schemars(transform = require_fields)]
+#[schemars(transform = project_view_fields)]
 pub struct ProjectView {
     pub project: Option<Project>,
     pub project_id: Uuid,
     pub canonical_path: String,
+    /// Portable hierarchy for a project without a local folder mapping.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_project_id: Option<Uuid>,
     pub name: String,
     pub availability: Availability,
     pub etag: Option<String>,
@@ -401,6 +421,8 @@ pub struct CreateTask {
     #[serde(default)]
     pub description: String,
     #[serde(default)]
+    pub outcome: String,
+    #[serde(default)]
     pub priority: Priority,
     pub planned_on: Option<String>,
     pub due: Option<Due>,
@@ -429,6 +451,8 @@ pub struct TaskPatch {
     pub status: Option<TaskStatus>,
     #[serde(default, deserialize_with = "nonnull")]
     pub description: Option<String>,
+    #[serde(default, deserialize_with = "nonnull")]
+    pub outcome: Option<String>,
     #[serde(default, deserialize_with = "nonnull")]
     pub priority: Option<Priority>,
     #[serde(
@@ -597,6 +621,7 @@ impl Task {
             parent_task_id: input.parent_task_id,
             title: input.title.trim().into(),
             description: input.description,
+            outcome: input.outcome,
             status: TaskStatus::Todo,
             priority: input.priority,
             planned_on: input.planned_on,
@@ -631,6 +656,9 @@ impl Task {
         text(&self.title, 1, 300, "title")?;
         if self.title.trim() != self.title || self.description.len() > 65536 || self.revision == 0 {
             return Err(ApiError::field("task", "Некорректная задача"));
+        }
+        if self.outcome.len() > 65536 {
+            return Err(ApiError::field("outcome", "Итог превышает 64 KiB"));
         }
         if self.id.get_version_num() != 4
             && !(self.id.get_version_num() == 5 && self.source.is_some())
@@ -744,15 +772,17 @@ impl Task {
                 }
             }
         }
-        if self
-            .extensions
-            .get("ltt.requires_user")
-            .is_some_and(|value| !value.is_boolean())
-        {
-            return Err(ApiError::field(
-                "extensions.ltt.requires_user",
-                "Пометка «Задача для пользователя» должна быть boolean",
-            ));
+        for key in ["pts.requires_user", "ltt.requires_user"] {
+            if self
+                .extensions
+                .get(key)
+                .is_some_and(|value| !value.is_boolean())
+            {
+                return Err(ApiError::field(
+                    &format!("extensions.{key}"),
+                    "Пометка «Задача для пользователя» должна быть boolean",
+                ));
+            }
         }
         if serde_json::to_vec(&self.extensions).unwrap().len() > 16384 {
             return Err(ApiError::field("extensions", "Расширения превышают 16 KiB"));
@@ -763,6 +793,19 @@ impl Task {
         Ok(())
     }
     pub fn apply(&mut self, patch: TaskPatch) -> Result<()> {
+        // Historical completed tasks may lack an outcome. Require one for new
+        // completion, and never erase an existing completed result accidentally.
+        let next_status = patch.status.as_ref().unwrap_or(&self.status);
+        let next_outcome = patch.outcome.as_deref().unwrap_or(&self.outcome);
+        if *next_status == TaskStatus::Done
+            && (self.status != TaskStatus::Done || !self.outcome.trim().is_empty())
+            && next_outcome.trim().is_empty()
+        {
+            return Err(ApiError::field(
+                "outcome",
+                "Заполните итог перед завершением задачи",
+            ));
+        }
         let changed = serde_json::to_value(&patch)
             .unwrap()
             .as_object()
@@ -781,6 +824,9 @@ impl Task {
         }
         if let Some(description) = patch.description {
             self.description = description;
+        }
+        if let Some(outcome) = patch.outcome {
+            self.outcome = outcome;
         }
         if let Some(priority) = patch.priority {
             self.priority = priority;
@@ -908,6 +954,23 @@ pub fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T> {
 mod tests {
     use super::*;
     #[test]
+    fn legacy_extension_flags_preserve_existing_tasks() {
+        let mut flags = serde_json::json!({"ltt.inactive": true, "ltt.requires_user": true})
+            .as_object()
+            .unwrap()
+            .clone();
+        assert_eq!(task_extension_flag(&flags, "inactive"), Some(true));
+        assert_eq!(task_extension_flag(&flags, "requires_user"), Some(true));
+        flags.insert("pts.inactive".into(), serde_json::json!(false));
+        assert_eq!(task_extension_flag(&flags, "inactive"), Some(false));
+        for key in ["ltt.requires_user", "pts.requires_user"] {
+            let mut create = serde_json::json!({"project_id":Uuid::new_v4(),"request_id":Uuid::new_v4(),"title":"Legacy","extensions":{}});
+            create["extensions"][key] = serde_json::json!("true");
+            assert!(Task::from_create(decode(create).unwrap(), Uuid::new_v4()).is_err());
+        }
+    }
+
+    #[test]
     fn duplicate_keys_at_any_depth_and_unknown_fields_rejected() {
         assert!(strict_json(br#"{"extensions":{"a":1,"a":2}}"#).is_err());
         let value = serde_json::json!({"project_id":Uuid::new_v4(),"request_id":Uuid::new_v4(),"title":"ok","actor":"admin"});
@@ -924,6 +987,58 @@ mod tests {
         let mut task = Task::from_create(create, Uuid::new_v4()).unwrap();
         task.status = TaskStatus::Done;
         assert!(task.validate().is_err());
+    }
+    #[test]
+    fn outcome_rules_preserve_historical_done_and_validate_utf8_limit() {
+        let create = || {
+            decode::<CreateTask>(serde_json::json!({"project_id":Uuid::new_v4(),"request_id":Uuid::new_v4(),"title":"Outcome"})).unwrap()
+        };
+        let mut task = Task::from_create(create(), Uuid::new_v4()).unwrap();
+        let patch = |value| decode::<TaskPatch>(value).unwrap();
+        assert!(
+            task.apply(patch(
+                serde_json::json!({"status":"done","outcome":" \n\t"})
+            ))
+            .is_err()
+        );
+        assert_eq!(task.status, TaskStatus::Todo);
+        task.apply(patch(
+            serde_json::json!({"status":"done","outcome":"Результат проверен"}),
+        ))
+        .unwrap();
+        assert!(
+            task.apply(patch(serde_json::json!({"outcome":"  "})))
+                .is_err()
+        );
+        task.apply(patch(serde_json::json!({"status":"todo"})))
+            .unwrap();
+        assert_eq!(task.outcome, "Результат проверен");
+        assert!(task.completed_at.is_none());
+        task.apply(patch(serde_json::json!({"status":"done"})))
+            .unwrap();
+        let mut historical = serde_json::to_value(&task).unwrap();
+        historical.as_object_mut().unwrap().remove("outcome");
+        let mut historical: Task = decode(historical).unwrap();
+        historical.validate().unwrap();
+        historical
+            .apply(patch(serde_json::json!({"description":"Historical edit"})))
+            .unwrap();
+        assert_eq!(historical.status, TaskStatus::Done);
+        assert_eq!(historical.outcome, "");
+        historical
+            .apply(patch(serde_json::json!({"status":"todo"})))
+            .unwrap();
+        assert!(
+            historical
+                .apply(patch(serde_json::json!({"status":"done"})))
+                .is_err()
+        );
+        assert!(decode::<TaskPatch>(serde_json::json!({"outcome":null})).is_err());
+        let mut input = create();
+        input.outcome = "я".repeat(32768);
+        Task::from_create(input.clone(), Uuid::new_v4()).unwrap();
+        input.outcome.push('я');
+        assert!(Task::from_create(input, Uuid::new_v4()).is_err());
     }
     #[test]
     fn saved_schema_requires_nullable_fields() {
@@ -1006,6 +1121,8 @@ pub struct AccessProfile {
     pub id: Uuid,
     pub name: String,
     pub project_ids: Vec<Uuid>,
+    #[serde(default)]
+    pub auto_add_projects: bool,
     pub write: bool,
     pub project_context: bool,
     pub enabled: bool,
@@ -1035,6 +1152,8 @@ pub struct AccessCreate {
     #[serde(default)]
     pub project_ids: Vec<Uuid>,
     #[serde(default)]
+    pub auto_add_projects: bool,
+    #[serde(default)]
     pub write: bool,
     #[serde(default)]
     pub project_context: bool,
@@ -1047,6 +1166,8 @@ pub struct AccessUpdate {
     pub expected_etag: String,
     pub name: String,
     pub project_ids: Vec<Uuid>,
+    #[serde(default)]
+    pub auto_add_projects: bool,
     pub write: bool,
     pub project_context: bool,
     pub enabled: bool,

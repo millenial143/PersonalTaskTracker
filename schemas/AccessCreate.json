@@ -3,6 +3,10 @@
   "title": "AccessCreate",
   "type": "object",
   "properties": {
+    "auto_add_projects": {
+      "type": "boolean",
+      "default": false
+    },
     "name": {
       "type": "string"
     },

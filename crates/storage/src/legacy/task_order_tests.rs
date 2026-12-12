@@ -219,7 +219,7 @@ fn sections_deleted_tasks_copy_and_restore_preserve_order_without_reparenting() 
             move_request(&project, &b, &a, "before", &listing(&store, &project)),
         )
         .unwrap();
-    let done = update(&store, &a, json!({"status":"done"}));
+    let done = update(&store, &a, json!({"status":"done","outcome":"Проверено"}));
     let raw = fs::read(dir.join("task-order.json")).unwrap();
     assert!(matches!(
         store
@@ -377,7 +377,7 @@ fn pending_reorder_rechecks_project_before_commit_and_committed_replay_never_rol
     let (_, etag): (Receipt, String) = load(&receipt_file).unwrap();
     save_receipt(&receipt_file, &receipt, Some(&etag)).unwrap();
     fs::remove_file(dir.join("task-order.json")).unwrap();
-    update(&store, &b, json!({"status":"done"}));
+    update(&store, &b, json!({"status":"done","outcome":"Проверено"}));
     assert!(matches!(
         store
             .request("tasks.reorder", request.clone())

@@ -40,7 +40,7 @@ fn sqlite_is_authoritative_and_folder_contains_only_marker() {
     let folder = tempfile::tempdir().unwrap();
     let id = connect(&store, folder.path());
     let task = create(&store, &id, "SQLite task");
-    assert!(folder.path().join(".ltt-project.json").exists());
+    assert!(folder.path().join(".pts-project.json").exists());
     assert!(!folder.path().join(".tasks").exists());
     let moved = folder.path().with_extension("moved-test");
     fs::rename(folder.path(), &moved).unwrap();
@@ -276,8 +276,8 @@ fn existing_marker_recovers_paths_but_live_duplicate_is_rejected() {
     let second = tempfile::tempdir().unwrap();
     let id = connect(&store, first.path());
     fs::copy(
-        first.path().join(".ltt-project.json"),
-        second.path().join(".ltt-project.json"),
+        first.path().join(".pts-project.json"),
+        second.path().join(".pts-project.json"),
     )
     .unwrap();
     assert!(matches!(
@@ -333,7 +333,7 @@ fn database_and_markers_reject_symlinks_hardlinks_and_unsupported_schema() {
     let folder = tempfile::tempdir().unwrap();
     symlink(
         root.path().join("missing"),
-        folder.path().join(".ltt-project.json"),
+        folder.path().join(".pts-project.json"),
     )
     .unwrap();
     assert!(
@@ -468,7 +468,7 @@ fn failed_database_prepare_keeps_active_and_never_creates_target() {
 fn deleted_parent_edit_copy_extensions_and_personal_links_are_safe() {
     let (_root, store, id) = fixture();
     let parent = create(&store, &id, "Parent");
-    let child=store.request("tasks.create",json!({"project_id":id,"title":"Child","parent_task_id":parent["task"]["id"],"extensions":{"ltt.requires_user":true,"custom":{"keep":42}},"request_id":Uuid::new_v4()})).unwrap();
+    let child=store.request("tasks.create",json!({"project_id":id,"title":"Child","parent_task_id":parent["task"]["id"],"extensions":{"pts.requires_user":true,"custom":{"keep":42}},"request_id":Uuid::new_v4()})).unwrap();
     store.request("tasks.delete",json!({"project_id":id,"task_id":parent["task"]["id"],"expected_etag":parent["etag"],"request_id":Uuid::new_v4()})).unwrap();
     let updated = update(&store, &child, json!({"description":"Parent gone"})).unwrap();
     assert_eq!(updated["task"]["extensions"], child["task"]["extensions"]);
@@ -481,7 +481,7 @@ fn deleted_parent_edit_copy_extensions_and_personal_links_are_safe() {
         update(
             &store,
             &updated,
-            json!({"extensions":{"ltt.requires_user":"invalid"}})
+            json!({"extensions":{"pts.requires_user":"invalid"}})
         )
         .is_err()
     );
@@ -567,7 +567,12 @@ fn manual_order_rejects_membership_changes_and_cross_sections_without_losing_pag
         reopened.request("tasks.reorder", stale).unwrap_err().code,
         ErrorCode::Conflict
     ));
-    let done = update(&reopened, &second, json!({"status":"done"})).unwrap();
+    let done = update(
+        &reopened,
+        &second,
+        json!({"status":"done","outcome":"Проверено"}),
+    )
+    .unwrap();
     let rows = list(&reopened, &id);
     assert_eq!(rows["tasks"][3]["task"]["id"], done["task"]["id"]);
     assert!(reopened.request("tasks.reorder",json!({"project_id":id,"task_id":first["task"]["id"],"target_task_id":done["task"]["id"],"placement":"before","expected_order_etag":rows["order_etag"],"request_id":Uuid::new_v4()})).is_err());
@@ -639,7 +644,7 @@ fn instructions_library_access_is_owner_only_before_receipts() {
 fn complete_files_publish_atomically_without_overwriting_files_or_symlinks() {
     use std::os::unix::fs::MetadataExt;
     let root = tempfile::tempdir().unwrap();
-    let stage = root.path().join(".ltt-test-stage");
+    let stage = root.path().join(".pts-test-stage");
     let target = root.path().join("target");
     fs::write(&stage, b"complete").unwrap();
     fs::write(&target, b"existing").unwrap();
@@ -671,7 +676,7 @@ fn complete_files_publish_atomically_without_overwriting_files_or_symlinks() {
 fn interrupted_fallback_recovers_only_the_recorded_owned_inode() {
     use std::os::unix::fs::MetadataExt;
     let root = tempfile::tempdir().unwrap();
-    let stage = root.path().join(".ltt-test-stage");
+    let stage = root.path().join(".pts-test-stage");
     let target = root.path().join("target");
     fs::write(&stage, b"complete").unwrap();
     database::publish_new_interrupted(&stage, &target).unwrap();
@@ -687,7 +692,7 @@ fn interrupted_fallback_recovers_only_the_recorded_owned_inode() {
 
     // A recorded source name replaced with an unrelated inode must never be
     // deleted to make another two-link target appear safe.
-    let changed = root.path().join(".ltt-changed-stage");
+    let changed = root.path().join(".pts-changed-stage");
     let changed_target = root.path().join("changed-target");
     fs::write(&changed, b"first").unwrap();
     database::publish_new_interrupted(&changed, &changed_target).unwrap();
@@ -696,4 +701,98 @@ fn interrupted_fallback_recovers_only_the_recorded_owned_inode() {
     fs::hard_link(&changed_target, root.path().join("external-link")).unwrap();
     assert!(database::read_text(&changed_target, 100).is_err());
     assert_eq!(fs::read(changed).unwrap(), b"replacement");
+}
+
+#[test]
+fn outcome_completion_copy_and_historical_receipts_survive_reopen() {
+    let (root, store, personal) = fixture();
+    let request =
+        json!({"request_id":Uuid::new_v4(),"project_id":personal,"title":"Outcome compatibility"});
+    let task = store.request("tasks.create", request.clone()).unwrap();
+    let failed = update(&store, &task, json!({"status":"done"})).unwrap_err();
+    assert!(matches!(failed.code, ErrorCode::ValidationError));
+    let unchanged = store
+        .request(
+            "tasks.get",
+            json!({"project_id":personal,"task_id":task["task"]["id"]}),
+        )
+        .unwrap();
+    assert_eq!(unchanged["etag"], task["etag"]);
+    let done = update(
+        &store,
+        &task,
+        json!({"status":"done","outcome":"Verified result"}),
+    )
+    .unwrap();
+    let reopened = Store::new(root.path()).unwrap();
+    let saved = reopened
+        .request(
+            "tasks.get",
+            json!({"project_id":personal,"task_id":task["task"]["id"]}),
+        )
+        .unwrap();
+    assert_eq!(saved["task"]["outcome"], "Verified result");
+    assert!(update(&reopened, &saved, json!({"outcome":" "})).is_err());
+    let copied = reopened.request("tasks.copy", json!({"request_id":Uuid::new_v4(),"project_id":personal,"task_id":done["task"]["id"],"expected_etag":done["etag"],"target_project_id":personal})).unwrap();
+    assert_eq!(copied["task"]["outcome"], "");
+    assert_eq!(copied["task"]["status"], "todo");
+    let opened = update(&reopened, &saved, json!({"status":"todo"})).unwrap();
+    assert_eq!(opened["task"]["outcome"], "Verified result");
+
+    // Simulate pre-0.6 SQLite rows/receipts exactly, including their raw etag.
+    let (conn, _) = database::selected(root.path()).unwrap();
+    let mut old = done["task"].clone();
+    old.as_object_mut().unwrap().remove("outcome");
+    let raw = serde_json::to_string(&old).unwrap();
+    conn.execute(
+        "UPDATE tasks SET json=?1,etag=?2 WHERE id=?3",
+        params![raw, hash(raw.as_bytes()), old["id"].as_str().unwrap()],
+    )
+    .unwrap();
+    let legacy = reopened
+        .request(
+            "tasks.get",
+            json!({"project_id":personal,"task_id":old["id"]}),
+        )
+        .unwrap();
+    assert_eq!(legacy["task"]["outcome"], "");
+    let unchanged_raw: String = conn
+        .query_row(
+            "SELECT json FROM tasks WHERE id=?1",
+            [old["id"].as_str().unwrap()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(raw, unchanged_raw);
+    let edited = update(&reopened, &legacy, json!({"description":"Edit old done"})).unwrap();
+    assert_eq!(edited["task"]["status"], "done");
+    let request_id = request["request_id"].as_str().unwrap();
+    let (payload, result): (String, String) = conn
+        .query_row(
+            "SELECT payload,result FROM receipts WHERE request_id=?1",
+            [request_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let mut payload: Value = serde_json::from_str(&payload).unwrap();
+    payload.as_object_mut().unwrap().remove("outcome");
+    let mut result: Value = serde_json::from_str(&result).unwrap();
+    result["task"].as_object_mut().unwrap().remove("outcome");
+    conn.execute(
+        "UPDATE receipts SET payload=?1,result=?2 WHERE request_id=?3",
+        params![payload.to_string(), result.to_string(), request_id],
+    )
+    .unwrap();
+    let replay = reopened.request("tasks.create", request.clone()).unwrap();
+    assert_eq!(replay["task"]["id"], task["task"]["id"]);
+    assert_eq!(replay["task"]["outcome"], "");
+    let mut changed_request = request;
+    changed_request["outcome"] = json!("Different payload");
+    assert!(matches!(
+        reopened
+            .request("tasks.create", changed_request)
+            .unwrap_err()
+            .code,
+        ErrorCode::IdempotencyMismatch
+    ));
 }

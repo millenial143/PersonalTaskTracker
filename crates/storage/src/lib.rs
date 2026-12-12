@@ -6,9 +6,10 @@ mod legacy;
 mod queries;
 #[cfg(test)]
 mod sqlite_tests;
+pub mod sync;
 
 pub use database::{active_database_id, database_info};
-use ltt_domain::*;
+use pts_domain::*;
 use queries::compare_tasks;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -116,13 +117,15 @@ impl Store {
                 let payload = serde_json::to_string(&normalized).unwrap();
                 let old: Option<(String, String)> = transaction.query_row("SELECT payload,result FROM receipts WHERE caller=?1 AND method=?2 AND request_id=?3", params![self.caller,method,id], |row| Ok((row.get(0)?,row.get(1)?))).optional().map_err(sql)?;
                 if let Some((old_payload, result)) = old {
-                    if parse::<Value>(&old_payload)? != normalized {
+                    if compatible_receipt_payload(method, parse::<Value>(&old_payload)?)
+                        != normalized
+                    {
                         return Err(ApiError::new(
                             ErrorCode::IdempotencyMismatch,
                             "request_id уже использован с другими данными",
                         ));
                     }
-                    return parse(&result);
+                    return receipt_result(&result);
                 }
                 let legacy_key = hash(format!("{}:{method}:{id}", self.caller).as_bytes());
                 let legacy: Option<(String, String)> = transaction
@@ -134,13 +137,15 @@ impl Store {
                     .optional()
                     .map_err(sql)?;
                 if let Some((old_payload, result)) = legacy {
-                    if parse::<Value>(&old_payload)? != normalized {
+                    if compatible_receipt_payload(method, parse::<Value>(&old_payload)?)
+                        != normalized
+                    {
                         return Err(ApiError::new(
                             ErrorCode::IdempotencyMismatch,
                             "request_id уже использован с другими данными",
                         ));
                     }
-                    return parse(&result);
+                    return receipt_result(&result);
                 }
                 receipt_key = Some((id.to_owned(), payload));
             }
@@ -199,6 +204,26 @@ fn is_mutation(method: &str) -> bool {
             | "instructions.update"
             | "instructions.apply"
     )
+}
+// Preserve request replay across additive DTO fields without rewriting receipts.
+fn compatible_receipt_payload(method: &str, mut value: Value) -> Value {
+    if method == "tasks.create"
+        && let Some(object) = value.as_object_mut()
+    {
+        object.entry("outcome").or_insert(json!(""));
+    } else if method == "tasks.update"
+        && let Some(patch) = value.get_mut("patch").and_then(Value::as_object_mut)
+    {
+        patch.entry("outcome").or_insert(Value::Null);
+    }
+    value
+}
+fn receipt_result(raw: &str) -> Result<Value> {
+    let mut value: Value = parse(raw)?;
+    if let Some(task) = value.get_mut("task").and_then(Value::as_object_mut) {
+        task.entry("outcome").or_insert(json!(""));
+    }
+    Ok(value)
 }
 fn normalized_payload(method: &str, value: &Value) -> Result<Value> {
     Ok(match method {
@@ -306,6 +331,7 @@ impl SqlStore<'_> {
             name: project.name.clone(),
             project: Some(project),
             canonical_path: path,
+            parent_project_id: sync::project_parent(self.conn, id)?,
             etag: Some(hash(raw.as_bytes())),
             availability,
             diagnostics,
@@ -361,18 +387,7 @@ impl SqlStore<'_> {
         let path = root
             .to_str()
             .ok_or_else(|| ApiError::field("path", "Путь должен быть UTF-8"))?;
-        let marker_path = root.join(".ltt-project.json");
-        let marker = match fs::symlink_metadata(&marker_path) {
-            Ok(_) => Some(parse::<Marker>(&database::read_text(&marker_path, 4096)?)?),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(io(error)),
-        };
-        if marker.as_ref().is_some_and(|v| v.schema_version != 1) {
-            return Err(ApiError::new(
-                ErrorCode::UnsupportedSchema,
-                "Неизвестная версия маркера проекта",
-            ));
-        }
+        let marker = database::project_marker(&root)?;
         let legacy_path = root.join(".tasks/project.json");
         let legacy = if marker.is_none() && legacy_path.exists() {
             let p: Project = parse(&database::read_text(&legacy_path, 262144)?)?;
@@ -691,6 +706,7 @@ impl SqlStore<'_> {
         task.deleted_at = None;
         task.completed_at = None;
         task.status = TaskStatus::Todo;
+        task.outcome.clear();
         task.created_at = now();
         task.updated_at = task.created_at.clone();
         task.revision = 1;

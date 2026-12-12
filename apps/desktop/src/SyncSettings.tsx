@@ -1,0 +1,80 @@
+import { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { changeDatabase, chooseDatabaseFile, chooseProjectFolder, normalizeError, syncRequest } from './bridge';
+import type { DatabaseInfo } from '../../../packages/contracts';
+import styles from './App.module.css';
+import syncStyles from './SyncSettings.module.css';
+
+type Settings = { origin: string; has_token: boolean; ca_pem: string; server_id: string | null; diary_folder: string; allow_loopback_http: boolean };
+type RecordConflict = { kind: string; id: string; local: unknown; local_hash: string; remote: { value: unknown } };
+type FileConflict = { id: string; name: string; local_text: string | null; current: { text: string | null }; copy_name: string };
+type ConflictList = { records: RecordConflict[]; files: FileConflict[] };
+type DiaryResult = { sent: number; received: number; conflicts: number; deletions: { id: string; name: string }[] };
+
+function display(value: unknown): string {
+  if (value === null) return 'Удалено';
+  if (typeof value !== 'object') return String(value);
+  const record = value as Record<string, unknown>;
+  if (typeof record.title === 'string') return JSON.stringify(value, null, 2);
+  if (typeof record.text === 'string') return record.text;
+  if (record.project) return JSON.stringify(value, null, 2);
+  if (typeof record.name === 'string') return JSON.stringify(value, null, 2);
+  return JSON.stringify(value, null, 2);
+}
+
+export function SyncSettings({ disabled = false, onBusyChange, onDirtyChange, onDatabaseChanged, beforeRestore }: {
+  disabled?: boolean; onBusyChange: (busy: boolean) => void; onDirtyChange: (dirty: boolean) => void;
+  onDatabaseChanged: (info: DatabaseInfo) => Promise<void>; beforeRestore: (action: () => void) => void;
+}) {
+  const client = useQueryClient();
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [token, setToken] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState<unknown>(null);
+  const [conflicts, setConflicts] = useState<ConflictList>({ records: [], files: [] });
+  const [deletions, setDeletions] = useState<DiaryResult['deletions']>([]);
+  function changed(next: Settings) { setSettings(next); setDirty(true); onDirtyChange(true); setNotice(''); }
+  async function run(action: () => Promise<void>) {
+    setBusy(true); onBusyChange(true); setError(null); setNotice('');
+    try { await action(); } catch (cause) { setError(cause); }
+    finally { setBusy(false); onBusyChange(false); }
+  }
+  async function refreshConflicts() { setConflicts(await syncRequest<ConflictList>('conflicts')); }
+  async function diary(ids: string[] = []) {
+    const result = await syncRequest<DiaryResult>('diary', { confirm_deletions: ids });
+    setDeletions(result.deletions); await refreshConflicts();
+    setNotice(`Дневник: отправлено ${result.sent}, получено ${result.received}, конфликтов ${result.conflicts}.`);
+  }
+  const locked = busy || disabled;
+  return <section className={`${styles.settingsSection} ${syncStyles.section}`} aria-label="Синхронизация устройств">
+    <h3>Синхронизация устройств</h3>
+    {!settings ? <button type="button" className={styles.secondary} disabled={locked} onClick={() => void run(async () => { setSettings(await syncRequest<Settings>('get')); })}>Настроить синхронизацию</button> : <>
+      <label className={syncStyles.fieldLabel}>Адрес и порт сервера<input aria-label="Адрес и порт сервера" className={syncStyles.input} value={settings.origin} placeholder="https://server.example:443" disabled={locked} onChange={event => changed({ ...settings, origin: event.target.value })} /></label>
+      <label className={syncStyles.fieldLabel}>Ключ устройства<input aria-label="Ключ устройства" className={syncStyles.input} type="password" autoComplete="off" value={token} placeholder={settings.has_token ? 'Ключ сохранён. Оставьте пустым, чтобы сохранить его' : 'Ключ с ролью desktop'} disabled={locked} onChange={event => { setToken(event.target.value); setDirty(true); onDirtyChange(true); }} /></label>
+      <details><summary>Сертификат и локальная разработка</summary>
+        <label className={syncStyles.fieldLabel}>Дополнительный CA (PEM)<textarea aria-label="Дополнительный CA (PEM)" className={syncStyles.textarea} rows={4} value={settings.ca_pem} disabled={locked} onChange={event => changed({ ...settings, ca_pem: event.target.value })} /></label>
+        <label><input type="checkbox" checked={settings.allow_loopback_http} disabled={locked} onChange={event => changed({ ...settings, allow_loopback_http: event.target.checked })} />Разрешить HTTP только для localhost (разработка)</label>
+      </details>
+      <p className={styles.agentHint}>Папка дневника: {settings.diary_folder || 'не выбрана'}</p>
+      <button type="button" className={styles.secondary} disabled={locked} onClick={() => void run(async () => { const folder = await chooseProjectFolder(); if (folder) changed({ ...settings, diary_folder: folder }); })}>Выбрать папку дневника…</button>
+      <div className={styles.databaseActions}>
+        <button type="button" className={styles.secondary} disabled={locked || !dirty} onClick={() => void run(async () => { setSettings(await syncRequest<Settings>('save', { ...settings, token })); setToken(''); setDirty(false); onDirtyChange(false); setNotice('Настройки подключения сохранены.'); })}>Сохранить подключение</button>
+        <button type="button" className={styles.secondary} disabled={locked || dirty || !settings.has_token} onClick={() => void run(async () => { await syncRequest('test'); await refreshConflicts(); setNotice('Подключение и ключ проверены.'); })}>Проверить подключение</button>
+      </div>
+      <div className={styles.databaseActions}>
+        <button type="button" className={styles.secondary} disabled={locked || dirty || !settings.has_token} onClick={() => void run(async () => { const result = await syncRequest<{ received: number; conflicts: number }>('database'); await client.invalidateQueries(); await refreshConflicts(); setNotice(`База синхронизирована. Получено изменений: ${result.received}; конфликтов: ${result.conflicts}.`); })}>Синхронизировать базу</button>
+        <button type="button" className={styles.secondary} disabled={locked || dirty || !settings.has_token || !settings.diary_folder} onClick={() => void run(() => diary())}>Синхронизировать дневник</button>
+        <button type="button" className={styles.secondary} disabled={locked || dirty || !settings.has_token} onClick={() => beforeRestore(() => void run(async () => { const path = await chooseDatabaseFile('create'); if (!path) return; await syncRequest('restore', { path }); const info = await changeDatabase('open', path, crypto.randomUUID()); await onDatabaseChanged(info); setNotice('Создана и открыта отдельная база с сервера.'); }))}>Создать базу с сервера…</button>
+      </div>
+      <button type="button" className={styles.secondary} disabled={locked || dirty || !settings.has_token} onClick={() => void run(refreshConflicts)}>Обновить конфликты</button>
+      {deletions.length > 0 && <div role="alert"><p>Удалить с сервера {deletions.length} файлов, удалённых из локальной папки?</p><ul>{deletions.map(file => <li key={file.id}>{file.name}</li>)}</ul><button type="button" disabled={locked} onClick={() => void run(() => diary(deletions.map(file => file.id)))}>Подтвердить удаление файлов</button><button type="button" disabled={locked} onClick={() => setDeletions([])}>Не удалять</button></div>}
+      {conflicts.records.map(item => <article key={`${item.kind}:${item.id}`}><h4>Конфликт: {item.kind === 'task' ? 'задача' : item.kind === 'project' ? 'проект' : item.kind === 'order' ? 'порядок задач' : 'шаблон'}</h4><details><summary>Сравнить версии</summary><p>Локальная</p><pre style={{ whiteSpace: 'pre-wrap' }}>{display(item.local)}</pre><p>Серверная</p><pre style={{ whiteSpace: 'pre-wrap' }}>{display(item.remote.value)}</pre></details><div className={styles.databaseActions}>{(['local', 'server'] as const).map(choice => <button key={choice} disabled={locked} onClick={() => void run(async () => { await syncRequest('resolve', { kind: item.kind, id: item.id, local_hash: item.local_hash, choice }); await refreshConflicts(); await client.invalidateQueries(); setNotice('Выбор сохранён. Нажмите «Синхронизировать базу», чтобы отправить локальную версию.'); })}>{choice === 'local' ? 'Оставить локальную' : 'Принять серверную'}</button>)}</div></article>)}
+      {conflicts.files.map(item => <article key={item.id}><h4>Конфликт дневника: {item.name}</h4><p>Серверная копия сохранена: {item.copy_name}</p><details><summary>Сравнить версии</summary><p>Локальная</p><pre style={{ whiteSpace: 'pre-wrap' }}>{item.local_text ?? 'Удалено'}</pre><p>Серверная</p><pre style={{ whiteSpace: 'pre-wrap' }}>{item.current.text ?? 'Удалено'}</pre></details><div className={styles.databaseActions}>{(['local', 'server'] as const).map(choice => <button key={choice} disabled={locked} onClick={() => void run(async () => { await syncRequest('diary.resolve', { id: item.id, choice }); await refreshConflicts(); setNotice('Конфликт дневника разрешён.'); })}>{choice === 'local' ? 'Оставить локальную' : 'Принять серверную'}</button>)}</div></article>)}
+    </>}
+    {busy && <p role="status">Синхронизация…</p>}
+    {notice && <p role="status">{notice}</p>}
+    {Boolean(error) && <p role="alert" className={styles.error}>{normalizeError(error).message}</p>}
+  </section>;
+}

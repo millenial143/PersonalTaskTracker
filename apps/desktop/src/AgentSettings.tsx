@@ -7,9 +7,9 @@ import { agentConfiguration, createAgentProfile, listAgentProfiles, normalizeErr
 import type { AccessCreate, AccessList, AccessUpdate, ProfileView, ProjectView } from '../../../packages/contracts';
 import styles from './App.module.css';
 
-type Draft = { name: string; project_ids: string[]; write: boolean; project_context: boolean; enabled: boolean };
-const emptyDraft = (): Draft => ({ name: '', project_ids: [], write: false, project_context: false, enabled: true });
-const fromView = (view: ProfileView): Draft => ({ name: view.profile.name, project_ids: [...view.profile.project_ids], write: view.profile.write, project_context: view.profile.project_context, enabled: view.profile.enabled });
+type Draft = { name: string; project_ids: string[]; auto_add_projects: boolean; write: boolean; project_context: boolean; enabled: boolean };
+const emptyDraft = (): Draft => ({ name: '', project_ids: [], auto_add_projects: false, write: false, project_context: false, enabled: true });
+const fromView = (view: ProfileView): Draft => ({ name: view.profile.name, project_ids: [...view.profile.project_ids], auto_add_projects: view.profile.auto_add_projects ?? false, write: view.profile.write, project_context: view.profile.project_context, enabled: view.profile.enabled });
 function timestamp(value: string | null) { return value ? new Date(value).toLocaleString() : 'Ещё не было'; }
 
 export function AgentSettings({ projects, onBusyChange }: { projects: ProjectView[]; onBusyChange?: (busy: boolean) => void }) {
@@ -73,7 +73,7 @@ export function AgentSettings({ projects, onBusyChange }: { projects: ProjectVie
   const missingIds = draft.project_ids.filter(id => !projects.some(project => project.project_id === id));
   return <div>
     <Dialog.Title className={styles.dialogTitle}>Настройки · Агент</Dialog.Title>
-    <Dialog.Description className={styles.dialogDescription}>Подключите внешнего агента через MCP. Каждый профиль получает доступ только к выбранным проектам.</Dialog.Description>
+    <Dialog.Description className={styles.dialogDescription}>Подключите внешнего агента через MCP. Для каждого профиля выберите проекты и права доступа.</Dialog.Description>
     <div className={styles.agentLayout}>
       <nav className={styles.agentProfiles} aria-label="Профили агента">
         <button type="button" className={`${styles.projectButton} ${!editing ? styles.selected : ''}`} disabled={busy} onClick={() => select(null)}><Plus size={16} />Новый профиль</button>
@@ -88,7 +88,10 @@ export function AgentSettings({ projects, onBusyChange }: { projects: ProjectVie
           <input id="agent-profile-name" className={styles.agentInput} value={draft.name} disabled={busy} onChange={event => setDraft(value => ({ ...value, name: event.target.value }))} placeholder="Например, помощник по проекту" />
           <fieldset disabled={busy} className={styles.agentFieldset}>
             <legend>Доступные проекты</legend>
-            <p className={styles.agentHint}>«Личное» и новые проекты нужно выбирать вручную.</p>
+            <label className={styles.agentCheckbox}><input type="checkbox" checked={draft.auto_add_projects} onChange={event => setDraft(value => ({ ...value, auto_add_projects: event.target.checked }))} /><span>Автоматически разрешать новые проекты</span></label>
+            <p className={styles.agentHint}>{draft.auto_add_projects
+              ? 'После сохранения новые подключённые проекты будут получать права этого профиля, пока доступ включён. Уже подключённые проекты и «Личное» выбираются вручную.'
+              : '«Личное» и новые проекты нужно выбирать вручную.'} Отключение этой настройки сохраняет уже выданные разрешения.</p>
             <div className={styles.agentProjects}>{projects.map(project => <label key={project.project_id} className={styles.agentCheckbox}>
               <input type="checkbox" checked={draft.project_ids.includes(project.project_id)} onChange={event => setDraft(value => ({ ...value, project_ids: event.target.checked ? [...value.project_ids, project.project_id] : value.project_ids.filter(id => id !== project.project_id) }))} />
               <span>{project.name}</span>

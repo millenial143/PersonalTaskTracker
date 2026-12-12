@@ -1,0 +1,3 @@
+{$PTS_TLS_ADDRESS} {
+    reverse_proxy sync:8000
+}

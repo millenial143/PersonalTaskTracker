@@ -9,7 +9,8 @@ use std::{
     },
     time::Duration,
 };
-const APPLICATION_ID: i64 = 0x4c545431;
+const APPLICATION_ID: i64 = 0x50545331;
+const LEGACY_APPLICATION_ID: i64 = 0x4c545431;
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Locator {
@@ -113,7 +114,7 @@ fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     if path.exists() {
         safe_file(path)?;
     }
-    let temporary = parent.join(format!(".ltt-{}.tmp", Uuid::new_v4()));
+    let temporary = parent.join(format!(".pts-{}.tmp", Uuid::new_v4()));
     let result = (|| {
         let mut f = OpenOptions::new()
             .write(true)
@@ -179,7 +180,7 @@ fn publication_intent(staging: &Path, target: &Path) -> Result<PathBuf> {
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
-            .starts_with(".ltt-")
+            .starts_with(".pts-")
     {
         return Err(ApiError::field(
             "path",
@@ -193,7 +194,7 @@ fn publication_intent(staging: &Path, target: &Path) -> Result<PathBuf> {
         device: meta.dev(),
         inode: meta.ino(),
     };
-    let path = parent.join(format!(".ltt-publish-{}.json", Uuid::new_v4()));
+    let path = parent.join(format!(".pts-publish-{}.json", Uuid::new_v4()));
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -241,10 +242,14 @@ pub(super) fn recover_publication(target: &Path) -> Result<()> {
         .ok_or_else(|| ApiError::field("path", "Нет родительской папки"))?;
     for entry in fs::read_dir(parent).map_err(io)? {
         let entry = entry.map_err(io)?;
-        if !entry
+        if !(entry
             .file_name()
             .to_string_lossy()
-            .starts_with(".ltt-publish-")
+            .starts_with(".pts-publish-")
+            || entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".ltt-publish-"))
         {
             continue;
         }
@@ -269,12 +274,18 @@ pub(super) fn recover_publication(target: &Path) -> Result<()> {
         if intent.target != target
             || intent.source == target
             || intent.source.parent() != Some(parent)
-            || !intent
+            || !(intent
                 .source
                 .file_name()
                 .unwrap_or_default()
                 .to_string_lossy()
-                .starts_with(".ltt-")
+                .starts_with(".pts-")
+                || intent
+                    .source
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .starts_with(".ltt-"))
             || intent.device != target_meta.dev()
             || intent.inode != target_meta.ino()
         {
@@ -367,10 +378,10 @@ fn verify(conn: &Connection, path: &Path) -> Result<Locator> {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(sql)?;
-    if application != APPLICATION_ID {
+    if application != APPLICATION_ID && application != LEGACY_APPLICATION_ID {
         return Err(ApiError::new(
             ErrorCode::RecoveryRequired,
-            "Это не база Local Task Tracker",
+            "Это не база Personal Tracking System",
         ));
     }
     if version != 1 {
@@ -518,7 +529,7 @@ pub(super) fn selected(root: &Path) -> Result<(Connection, Locator)> {
     Ok((connection, actual))
 }
 fn schema(conn: &Connection, id: Uuid, personal: Uuid) -> Result<()> {
-    conn.execute_batch("PRAGMA application_id=1280594993; PRAGMA user_version=1; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;
+    conn.execute_batch("PRAGMA application_id=1347703601; PRAGMA user_version=1; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;
         CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);
         CREATE TABLE projects(id TEXT PRIMARY KEY,json TEXT NOT NULL,path TEXT NOT NULL,connected_at TEXT NOT NULL);
         CREATE TABLE tasks(project_id TEXT NOT NULL REFERENCES projects(id),id TEXT NOT NULL,json TEXT NOT NULL,etag TEXT NOT NULL,PRIMARY KEY(project_id,id));
@@ -535,6 +546,39 @@ fn schema(conn: &Connection, id: Uuid, personal: Uuid) -> Result<()> {
     .map_err(sql)?;
     Ok(())
 }
+pub(super) fn restore_from_records(
+    requested: &Path,
+    id: Uuid,
+    personal: Uuid,
+    populate: impl FnOnce(&Connection) -> Result<()>,
+) -> Result<()> {
+    let target = new_path(requested)?;
+    let staging = target
+        .parent()
+        .unwrap()
+        .join(format!(".pts-restore-{}.sqlite3", Uuid::new_v4()));
+    let result = (|| {
+        reserve(&staging)?;
+        let mut connection = connect(&staging)?;
+        schema(&connection, id, personal)?;
+        let transaction = connection.transaction().map_err(sql)?;
+        populate(&transaction)?;
+        transaction.commit().map_err(sql)?;
+        verify(&connection, &staging)?;
+        drop(connection);
+        File::open(&staging).map_err(io)?.sync_all().map_err(io)?;
+        publish_new(&staging, &target)?;
+        File::open(target.parent().unwrap())
+            .map_err(io)?
+            .sync_all()
+            .map_err(io)
+    })();
+    if staging.exists() {
+        let _ = fs::remove_file(&staging);
+    }
+    result
+}
+
 fn fresh(path: &Path, identity: Option<Uuid>, operation: Option<Uuid>) -> Result<Locator> {
     reserve(path)?;
     let result = (|| {
@@ -718,7 +762,7 @@ pub(super) fn request(root: &Path, method: &str, params: Value) -> Result<Value>
         let staging = target_path
             .parent()
             .unwrap()
-            .join(format!(".ltt-db-{}.sqlite3", Uuid::new_v4()));
+            .join(format!(".pts-db-{}.sqlite3", Uuid::new_v4()));
         let operation = OperationReceipt {
             method: method.into(),
             params,
@@ -883,23 +927,51 @@ pub(super) fn definitely_missing(path: &Path) -> Result<bool> {
         Err(e) => Err(io(e)),
     }
 }
-pub(super) fn ensure_marker(root: &Path, id: Uuid) -> Result<()> {
-    let path = root.join(".ltt-project.json");
-    match fs::symlink_metadata(&path) {
-        Ok(_) => {
-            let marker: Marker = parse(&read_text(&path, 4096)?)?;
-            if marker.schema_version != 1 || marker.project_id != id {
-                return Err(ApiError::new(
-                    ErrorCode::Conflict,
-                    "Маркер принадлежит другому проекту",
-                ));
+/// Read canonical PTS and legacy LTT markers without modifying the project folder.
+/// If both names exist they must describe the same project.
+pub(super) fn project_marker(root: &Path) -> Result<Option<Marker>> {
+    let mut found: Option<Marker> = None;
+    for name in [".pts-project.json", ".ltt-project.json"] {
+        let path = root.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(_) => {
+                let marker: Marker = parse(&read_text(&path, 4096)?)?;
+                if marker.schema_version != 1 {
+                    return Err(ApiError::new(
+                        ErrorCode::UnsupportedSchema,
+                        "Неизвестная версия маркера проекта",
+                    ));
+                }
+                if found
+                    .as_ref()
+                    .is_some_and(|known| known.project_id != marker.project_id)
+                {
+                    return Err(ApiError::new(
+                        ErrorCode::Conflict,
+                        "Маркеры PTS и LTT относятся к разным проектам",
+                    ));
+                }
+                found = Some(marker);
             }
-            return Ok(());
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(io(error)),
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-        Err(e) => return Err(io(e)),
     }
-    let temporary = root.join(format!(".ltt-marker-{}.tmp", Uuid::new_v4()));
+    Ok(found)
+}
+
+pub(super) fn ensure_marker(root: &Path, id: Uuid) -> Result<()> {
+    let path = root.join(".pts-project.json");
+    if let Some(marker) = project_marker(root)? {
+        if marker.project_id != id {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "Маркер принадлежит другому проекту",
+            ));
+        }
+        return Ok(());
+    }
+    let temporary = root.join(format!(".pts-marker-{}.tmp", Uuid::new_v4()));
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -1035,7 +1107,7 @@ pub(super) fn import_project(
 fn migrate(root: &Path, target: &Path) -> Result<Locator> {
     let registry: Registry = parse(&read_text(&root.join("registry.json"), 4 * 1024 * 1024)?)?;
     registry.validate()?;
-    let staging = root.join(format!(".ltt-migration-{}.sqlite3", Uuid::new_v4()));
+    let staging = root.join(format!(".pts-migration-{}.sqlite3", Uuid::new_v4()));
     reserve(&staging)?;
     let result = (|| {
         let mut conn = connect(&staging)?;
@@ -1082,15 +1154,11 @@ fn migrate(root: &Path, target: &Path) -> Result<Locator> {
                 },
                 &entry.connected_at,
             )?;
-            let marker_path = folder.join(".ltt-project.json");
-            if fs::symlink_metadata(&marker_path).is_ok() {
-                let marker: Marker = parse(&read_text(&marker_path, 4096)?)?;
-                if marker.schema_version != 1 || marker.project_id != project.id {
-                    return Err(ApiError::new(
-                        ErrorCode::Conflict,
-                        "Конфликт маркера при миграции",
-                    ));
-                }
+            if project_marker(folder)?.is_some_and(|marker| marker.project_id != project.id) {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    "Конфликт маркера при миграции",
+                ));
             }
         }
         let journal = root.join("journal");
@@ -1149,4 +1217,54 @@ fn migrate(root: &Path, target: &Path) -> Result<Locator> {
         let _ = fs::remove_file(&staging);
     }
     result
+}
+
+#[cfg(test)]
+mod rename_compatibility_tests {
+    use super::*;
+    #[test]
+    fn legacy_sqlite_identity_is_accepted_without_rewriting() {
+        let root = tempfile::tempdir().unwrap();
+        let (connection, selected_database) = selected(root.path()).unwrap();
+        connection
+            .pragma_update(None, "application_id", LEGACY_APPLICATION_ID)
+            .unwrap();
+        drop(connection);
+        let (connection, reopened) = selected(root.path()).unwrap();
+        assert_eq!(selected_database.database_id, reopened.database_id);
+        let identity: i64 = connection
+            .query_row("PRAGMA application_id", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(identity, LEGACY_APPLICATION_ID);
+    }
+
+    #[test]
+    fn legacy_marker_is_read_only_and_conflicting_markers_are_rejected() {
+        let root = tempfile::tempdir().unwrap();
+        let id = Uuid::new_v4();
+        let legacy = root.path().join(".ltt-project.json");
+        let bytes = serde_json::to_vec(&Marker {
+            schema_version: 1,
+            project_id: id,
+        })
+        .unwrap();
+        fs::write(&legacy, &bytes).unwrap();
+        ensure_marker(root.path(), id).unwrap();
+        assert_eq!(project_marker(root.path()).unwrap().unwrap().project_id, id);
+        assert_eq!(fs::read(&legacy).unwrap(), bytes);
+        assert!(!root.path().join(".pts-project.json").exists());
+        fs::write(
+            root.path().join(".pts-project.json"),
+            serde_json::to_vec(&Marker {
+                schema_version: 1,
+                project_id: Uuid::new_v4(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(
+            project_marker(root.path()).err().unwrap().code,
+            ErrorCode::Conflict
+        ));
+    }
 }

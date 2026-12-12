@@ -15,15 +15,51 @@ import manage
 
 class ManagerTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="ltt commands ")
+        self.temp = tempfile.TemporaryDirectory(prefix="pts commands ")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         (self.root / "package.json").write_text(json.dumps({"version": "0.4.1"}))
         self.manager = manage.Manager(self.root, {"HOME": str(self.root / "home")})
         self.manager.bundle.mkdir(parents=True)
 
+    def test_rebrand_data_and_binary_compatibility(self):
+        base = self.root / "home/.local/share"
+        self.assertEqual(self.manager.data_dir(), base / "pts-stage2")
+        for dev, name in [(False, "stage2"), (True, "dev")]:
+            legacy = base / f"ltt-{name}"
+            legacy.mkdir(parents=True)
+            self.assertEqual(self.manager.data_dir(dev), legacy)
+            primary = base / f"pts-{name}"
+            primary.mkdir()
+            self.assertEqual(self.manager.data_dir(dev), primary)
+        self.assertEqual(self.manager.data_dir(environ={"LTT_DATA_DIR": "/legacy"}), Path("/legacy"))
+        self.assertEqual(self.manager.data_dir(environ={"LTT_DATA_DIR": "/legacy", "PTS_DATA_DIR": "/primary"}), Path("/primary"))
+        self.assertEqual(self.manager.cli_marker("/tmp/Local Task Tracker_0.7.0_amd64.AppImage"), "--ltt-cli")
+        self.assertEqual(self.manager.cli_marker("/tmp/Personal Tracking System_0.8.0_amd64.AppImage"), "--pts-cli")
+
+    def test_explicit_data_dir_overrides_environment_before_actions(self):
+        self.manager.env["PTS_DATA_DIR"] = "/unused/environment"
+        target = self.root / "isolated data"
+        for action in ("run", "restart", "stop", "status"):
+            with self.subTest(action=action), patch.object(manage, "Manager", return_value=self.manager), patch.object(self.manager, "run") as run, patch.object(self.manager, "stop") as stop, patch.object(self.manager, "status") as status, patch.object(self.manager, "runtime_lock"):
+                self.assertEqual(manage.main([action, "--data-dir", str(target)]), 0)
+                self.assertEqual(self.manager.data_dir(), target)
+                if action in ("run", "restart"):
+                    run.assert_called_once_with(target)
+                if action in ("stop", "restart"):
+                    stop.assert_called_once_with(target)
+                if action == "status":
+                    status.assert_called_once_with(target, mcp=False)
+
+    def test_explicit_data_dir_rejects_relative_or_empty_before_actions(self):
+        for value in ("", "relative"):
+            with self.subTest(value=value), patch.object(manage, "Manager", return_value=self.manager), patch.object(self.manager, "run") as run, patch.object(self.manager, "runtime_lock") as lock:
+                self.assertEqual(manage.main(["run", "--data-dir", value]), 1)
+                run.assert_not_called()
+                lock.assert_not_called()
+
     def image(self, version="0.4.1", data=b"old image"):
-        path = self.manager.bundle / f"Local Task Tracker_{version}_amd64.AppImage"
+        path = self.manager.bundle / f"Personal Tracking System_{version}_amd64.AppImage"
         path.write_bytes(data)
         path.chmod(0o755)
         return path
@@ -113,7 +149,7 @@ class ManagerTests(unittest.TestCase):
     def test_build_preserves_backing_inode_publishes_and_keeps_compatibility(self):
         old = self.image()
         inode = old.stat().st_ino
-        alias = old.with_name("Local Task Tracker_0.3.0_amd64.AppImage")
+        alias = old.with_name("Personal Tracking System_0.3.0_amd64.AppImage")
         alias.symlink_to(old.name)
         with patch.object(manage, "Manager", return_value=self.manager), patch.object(self.manager, "command", side_effect=self.fake_build()):
             self.assertEqual(manage.main(["build"]), 0)
@@ -130,7 +166,7 @@ class ManagerTests(unittest.TestCase):
     def test_failed_build_restores_old_aliases_and_quarantines_partial_output(self):
         old = self.image()
         inode = old.stat().st_ino
-        alias = old.with_name("Local Task Tracker_0.3.0_amd64.AppImage")
+        alias = old.with_name("Personal Tracking System_0.3.0_amd64.AppImage")
         alias.symlink_to(old.name)
         with patch.object(self.manager, "command", side_effect=self.fake_build(b"incomplete", True)):
             with self.assertRaises(subprocess.CalledProcessError):
@@ -181,7 +217,7 @@ class ManagerTests(unittest.TestCase):
 
     def test_checksum_failure_during_preservation_does_not_break_existing_path(self):
         old = self.image()
-        alias = old.with_name("Local Task Tracker_0.3.0_amd64.AppImage")
+        alias = old.with_name("Personal Tracking System_0.3.0_amd64.AppImage")
         alias.symlink_to(old.name)
         inode = old.stat().st_ino
         with patch.object(self.manager, "write_text", side_effect=OSError("disk full")):
@@ -208,7 +244,7 @@ class ManagerTests(unittest.TestCase):
     def test_preparation_alias_failure_restores_old_launch_paths(self):
         old = self.image()
         inode = old.stat().st_ino
-        alias = old.with_name("Local Task Tracker_0.3.0_amd64.AppImage")
+        alias = old.with_name("Personal Tracking System_0.3.0_amd64.AppImage")
         alias.symlink_to(old.name)
         original_link = self.manager.link
         failed_once = False
@@ -244,13 +280,13 @@ class ManagerTests(unittest.TestCase):
             command.assert_not_called()
 
     def test_data_defaults_dev_isolation_and_invalid_overrides(self):
-        self.assertEqual(self.manager.data_dir(), self.root / "home/.local/share/ltt-stage2")
-        self.assertEqual(self.manager.data_dir(dev=True), self.root / "home/.local/share/ltt-dev")
+        self.assertEqual(self.manager.data_dir(), self.root / "home/.local/share/pts-stage2")
+        self.assertEqual(self.manager.data_dir(dev=True), self.root / "home/.local/share/pts-dev")
         explicit = str(self.root / "Данные с пробелами")
-        self.assertEqual(self.manager.data_dir(environ={"LTT_DATA_DIR": explicit}), Path(explicit))
+        self.assertEqual(self.manager.data_dir(environ={"PTS_DATA_DIR": explicit}), Path(explicit))
         for value in ["", "relative"]:
             with self.assertRaises(manage.CommandError):
-                self.manager.data_dir(environ={"LTT_DATA_DIR": value})
+                self.manager.data_dir(environ={"PTS_DATA_DIR": value})
 
     def test_private_runtime_files_reject_fifo_without_blocking(self):
         data = self.root / "private-data"
@@ -274,7 +310,7 @@ class ManagerTests(unittest.TestCase):
             call = command.call_args
             self.assertEqual(call.args[0], ["npm", "run", "tauri:dev"])
             self.assertEqual(call.kwargs["env"]["CARGO_BUILD_JOBS"], "4")
-            self.assertEqual(call.kwargs["env"]["LTT_DATA_DIR"], str(self.manager.data_dir(dev=True)))
+            self.assertEqual(call.kwargs["env"]["PTS_DATA_DIR"], str(self.manager.data_dir(dev=True)))
             command.reset_mock()
             self.manager.check(quick=True)
             self.assertEqual(len(command.call_args_list), 4)
@@ -284,13 +320,13 @@ class ManagerTests(unittest.TestCase):
         proc = self.root / "proc"
         process = proc / "42"
         process.mkdir(parents=True, exist_ok=True)
-        executable = executable or str(self.root / "target/debug/ltt-desktop")
+        executable = executable or str(self.root / "target/debug/pts-desktop")
         (process / "exe").symlink_to(executable)
         args = args or [executable]
         environment = environment or {"HOME": str(self.root / "home")}
         (process / "cmdline").write_bytes(b"\0".join(os.fsencode(value) for value in args) + b"\0")
         (process / "environ").write_bytes(b"\0".join(os.fsencode(k + "=" + v) for k, v in environment.items()))
-        (process / "stat").write_text("42 (ltt-desktop) S " + "0 " * 18 + started + " 0\n")
+        (process / "stat").write_text("42 (pts-desktop) S " + "0 " * 18 + started + " 0\n")
         return proc, process
 
     def test_process_scoping_excludes_mcp_other_executables_and_tracks_starttime(self):
@@ -298,25 +334,76 @@ class ManagerTests(unittest.TestCase):
         first = self.manager.process(42, proc)
         self.assertEqual(first.kind, "gui")
         self.assertEqual(first.started, "123")
-        (path / "stat").write_text("42 (ltt-desktop) S " + "0 " * 18 + "999 0\n")
+        (path / "stat").write_text("42 (pts-desktop) S " + "0 " * 18 + "999 0\n")
         self.assertNotEqual(self.manager.process(42, proc), first)
-        (path / "cmdline").write_bytes(b"ltt-desktop\0--ltt-cli\0mcp\0--profile\0id\0")
+        (path / "cmdline").write_bytes(b"pts-desktop\0--pts-cli\0mcp\0--profile\0id\0")
         self.assertIsNone(self.manager.process(42, proc))
-        (path / "cmdline").write_bytes(b"ltt-desktop\0")
+        (path / "cmdline").write_bytes(b"pts-desktop\0")
         (path / "exe").unlink()
-        (path / "exe").symlink_to("/unrelated/ltt-desktop")
+        (path / "exe").symlink_to("/unrelated/pts-desktop")
         self.assertIsNone(self.manager.process(42, proc))
 
     def test_deleted_development_binary_is_still_scoped(self):
-        executable = str(self.root / "target/debug/ltt-desktop")
-        proc, _ = self.fake_proc(executable=executable + " (deleted)", args=[executable, "--ltt-cli", "service", "--data-dir", str(self.manager.data_dir(dev=True))])
+        executable = str(self.root / "target/debug/pts-desktop")
+        proc, _ = self.fake_proc(executable=executable + " (deleted)", args=[executable, "--pts-cli", "service", "--data-dir", str(self.manager.data_dir(dev=True))])
         process = self.manager.process(42, proc)
         self.assertEqual(process.kind, "service")
         self.assertEqual(process.executable, executable)
 
+    def test_mcp_inventory_reports_loaded_version_without_credentials(self):
+        executable = self.root / "target/debug/pts"
+        executable.parent.mkdir(parents=True)
+        executable.write_bytes(b"mock executable")
+        data = str(self.root / "selected data")
+        proc, path = self.fake_proc(executable=str(executable), args=[str(executable), "--pts-cli", "mcp", "--profile", "private-profile", "--data-dir", data], environment={"APPIMAGE": str(self.image()), "SECRET_TOKEN": "private-secret"})
+        response = subprocess.CompletedProcess([], 0, "pts 0.5.0\n", "")
+        with patch.object(subprocess, "run", return_value=response) as run:
+            report = self.manager.mcp_processes(proc)
+        self.assertEqual(report, [{"pid": 42, "executable": str(executable), "appimage": str(self.image()), "data_dir": data, "version": "0.5.0"}])
+        self.assertNotIn("private", json.dumps(report))
+        command = run.call_args.args[0]
+        self.assertTrue(command[0].startswith("/proc/self/fd/"))
+        self.assertEqual(command[1:], ["--pts-cli", "--version"])
+        self.assertEqual(run.call_args.kwargs["timeout"], 3)
+        self.assertEqual(run.call_args.kwargs["pass_fds"], (int(command[0].split("/")[-1]),))
+        with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired(command, 3)):
+            self.assertIsNone(self.manager.mcp_processes(proc)[0]["version"])
+        with patch.object(os, "open", side_effect=PermissionError), patch.object(subprocess, "run") as run:
+            self.assertIsNone(self.manager.mcp_processes(proc)[0]["version"])
+            run.assert_not_called()
+        (path / "cmdline").write_bytes(os.fsencode(str(executable)) + b"\0--pts-cli\0service\0--data-dir\0" + os.fsencode(data))
+        with patch.object(subprocess, "run") as run:
+            self.assertEqual(self.manager.mcp_processes(proc), [])
+            run.assert_not_called()
+
+    def test_mcp_inventory_scopes_appimage_and_handles_process_replacement(self):
+        # A mounted binary normally lives outside this repository.
+        with tempfile.TemporaryDirectory(prefix=".mount_pts") as mount:
+            mounted = Path(mount) / "pts-desktop"
+            mounted.write_bytes(b"mock executable")
+            proc, path = self.fake_proc(executable=str(mounted), args=[str(mounted), "--pts-cli", "mcp", "--profile", "id"], environment={"APPIMAGE": str(self.image())})
+            with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "pts 0.4.0\n", "")):
+                self.assertEqual(self.manager.mcp_processes(proc)[0]["version"], "0.4.0")
+            (path / "environ").write_bytes(b"APPIMAGE=/other/project.AppImage")
+            with patch.object(subprocess, "run") as run:
+                self.assertEqual(self.manager.mcp_processes(proc), [])
+                run.assert_not_called()
+            (path / "environ").write_bytes(b"APPIMAGE=" + os.fsencode(self.image()))
+            def replaced(*args, **kwargs):
+                (path / "stat").write_text("42 (pts-desktop) S " + "0 " * 18 + "999 0\n")
+                return subprocess.CompletedProcess([], 0, "pts 0.4.0\n", "")
+            with patch.object(subprocess, "run", side_effect=replaced):
+                self.assertEqual(self.manager.mcp_processes(proc), [])
+
+    def test_status_mcp_can_diagnose_even_without_service(self):
+        output = io.StringIO()
+        with patch.object(self.manager, "service", return_value=(None, "not running")), patch.object(self.manager, "mcp_processes", return_value=[{"pid": 42}]), redirect_stdout(output):
+            self.manager.status(self.manager.data_dir(), mcp=True)
+        self.assertEqual(json.loads(output.getvalue()), {"available_appimage": None, "service_error": "not running", "mcp_processes": [{"pid": 42}]})
+
     def test_newer_dev_service_can_use_debug_cli(self):
         self.image()
-        debug = self.root / "target/debug/ltt"
+        debug = self.root / "target/debug/pts"
         debug.parent.mkdir(parents=True)
         debug.write_bytes(b"debug")
         debug.chmod(0o755)
@@ -330,7 +417,7 @@ class ManagerTests(unittest.TestCase):
             self.assertEqual(self.manager.service(data)[0], debug)
 
     def test_status_works_for_dev_service_without_packaged_image(self):
-        debug = self.root / "target/debug/ltt"
+        debug = self.root / "target/debug/pts"
         debug.parent.mkdir(parents=True)
         debug.write_bytes(b"debug")
         debug.chmod(0o755)

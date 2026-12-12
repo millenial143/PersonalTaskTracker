@@ -1,6 +1,6 @@
 //! Owner-managed MCP profiles. Credentials never enter owner API responses.
 use super::*;
-use ltt_domain::*;
+use pts_domain::*;
 use uuid::Uuid;
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -9,6 +9,10 @@ struct Profiles {
     pending: Option<Pending>,
     #[serde(default)]
     database_bindings: std::collections::BTreeMap<Uuid, String>,
+    // Historical catalog IDs distinguish newly connected projects from projects
+    // the owner explicitly excluded. Kept private and scoped by profile binding.
+    #[serde(default)]
+    auto_add_seen_projects: std::collections::BTreeMap<Uuid, std::collections::BTreeSet<Uuid>>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,7 +42,7 @@ pub(super) fn denied() -> ApiError {
         "Нет доступа к операции или проекту",
     )
 }
-fn private_json<T: serde::de::DeserializeOwned>(path: &Path) -> ltt_domain::Result<T> {
+fn private_json<T: serde::de::DeserializeOwned>(path: &Path) -> pts_domain::Result<T> {
     let mut bytes = vec![];
     safe_open(path, false, false)
         .map_err(err)?
@@ -50,14 +54,14 @@ fn private_json<T: serde::de::DeserializeOwned>(path: &Path) -> ltt_domain::Resu
     }
     decode(strict_json(&bytes)?)
 }
-fn write_json<T: Serialize>(path: &Path, value: &T) -> ltt_domain::Result<()> {
+fn write_json<T: Serialize>(path: &Path, value: &T) -> pts_domain::Result<()> {
     let b = serde_json::to_vec_pretty(value).map_err(err)?;
     if b.len() > 4 * 1024 * 1024 {
         return Err(err("Превышен размер настроек доступа"));
     }
     atomic_write(path, &b).map_err(err)
 }
-fn load(paths: &Paths) -> ltt_domain::Result<Profiles> {
+fn load(paths: &Paths) -> pts_domain::Result<Profiles> {
     let p = paths.data.join("profiles.json");
     match fs::symlink_metadata(&p) {
         Ok(_) => private_json(&p),
@@ -65,21 +69,21 @@ fn load(paths: &Paths) -> ltt_domain::Result<Profiles> {
         Err(e) => Err(err(e)),
     }
 }
-pub(super) fn database_context(paths: &Paths) -> ltt_domain::Result<String> {
-    ltt_storage::Store::new(&paths.data)?.request("database.get", json!({}))?["context"]
+pub(super) fn database_context(paths: &Paths) -> pts_domain::Result<String> {
+    pts_storage::Store::new(&paths.data)?.request("database.get", json!({}))?["context"]
         .as_str()
         .map(str::to_owned)
         .ok_or_else(|| err("База не вернула идентификатор контекста"))
 }
 // Old installations have no binding map. Bind them before any database switch,
 // not on their first request against an unrelated newly selected database.
-pub(super) fn prepare_database_bindings(paths: &Paths) -> ltt_domain::Result<()> {
+pub(super) fn prepare_database_bindings(paths: &Paths) -> pts_domain::Result<()> {
     prepare_bindings(paths, false)
 }
-pub(super) fn prepare_database_switch(paths: &Paths) -> ltt_domain::Result<()> {
+pub(super) fn prepare_database_switch(paths: &Paths) -> pts_domain::Result<()> {
     prepare_bindings(paths, true)
 }
-fn prepare_bindings(paths: &Paths, recovery: bool) -> ltt_domain::Result<()> {
+fn prepare_bindings(paths: &Paths, recovery: bool) -> pts_domain::Result<()> {
     let mut state = load(paths)?;
     if state
         .profiles
@@ -92,7 +96,7 @@ fn prepare_bindings(paths: &Paths, recovery: bool) -> ltt_domain::Result<()> {
         Ok(context) => context,
         Err(_) if recovery => format!(
             "unavailable:{}",
-            ltt_storage::hash(paths.data.to_string_lossy().as_bytes())
+            pts_storage::hash(paths.data.to_string_lossy().as_bytes())
         ),
         Err(error) => return Err(error),
     };
@@ -104,8 +108,62 @@ fn prepare_bindings(paths: &Paths, recovery: bool) -> ltt_domain::Result<()> {
     }
     write_json(&paths.data.join("profiles.json"), &state)
 }
-fn binding_matches(paths: &Paths, state: &Profiles, id: Uuid) -> ltt_domain::Result<bool> {
+fn binding_matches(paths: &Paths, state: &Profiles, id: Uuid) -> pts_domain::Result<bool> {
     Ok(state.database_bindings.get(&id) == Some(&database_context(paths)?))
+}
+fn connected_projects(paths: &Paths) -> pts_domain::Result<std::collections::BTreeSet<Uuid>> {
+    let catalog: ProjectsList =
+        decode(pts_storage::Store::new(&paths.data)?.request("projects.list", json!({}))?)?;
+    Ok(catalog.projects.into_iter().map(|p| p.project_id).collect())
+}
+// Reconcile before returning owner settings or authorizing MCP requests. A crash
+// after connecting a project cannot permanently miss its automatic grant, and
+// discovery/import use the same catalog without exposing an owner operation to MCP.
+fn reconcile_projects(paths: &Paths) -> pts_domain::Result<Profiles> {
+    let mut state = load(paths)?;
+    if !state
+        .profiles
+        .iter()
+        .any(|p| p.enabled && p.auto_add_projects)
+    {
+        return Ok(state);
+    }
+    let context = database_context(paths)?;
+    let catalog = connected_projects(paths)?;
+    let mut changed = false;
+    for p in &mut state.profiles {
+        if !p.enabled
+            || !p.auto_add_projects
+            || state.database_bindings.get(&p.id) != Some(&context)
+        {
+            continue;
+        }
+        let Some(seen) = state.auto_add_seen_projects.get_mut(&p.id) else {
+            // Conservative recovery for a profile without a catalog snapshot:
+            // existing projects never become implicitly authorized.
+            state.auto_add_seen_projects.insert(p.id, catalog.clone());
+            changed = true;
+            continue;
+        };
+        let additions: Vec<_> = catalog.difference(seen).copied().collect();
+        if additions.is_empty() {
+            continue;
+        }
+        seen.extend(additions.iter().copied());
+        p.project_ids.extend(additions);
+        p.project_ids.sort();
+        p.project_ids.dedup();
+        p.revision = p
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| err("Исчерпан revision"))?;
+        p.updated_at = now();
+        changed = true;
+    }
+    if changed {
+        write_json(&paths.data.join("profiles.json"), &state)?;
+    }
+    Ok(state)
 }
 fn credential_path(paths: &Paths, id: Uuid) -> PathBuf {
     paths
@@ -113,7 +171,7 @@ fn credential_path(paths: &Paths, id: Uuid) -> PathBuf {
         .join("profile-credentials")
         .join(format!("{id}.token"))
 }
-pub(super) fn credential(paths: &Paths, id: &str) -> ltt_domain::Result<String> {
+pub(super) fn credential(paths: &Paths, id: &str) -> pts_domain::Result<String> {
     let id = Uuid::parse_str(id).map_err(|_| denied())?;
     private_dir(&paths.data.join("profile-credentials")).map_err(err)?;
     let mut value = String::new();
@@ -127,7 +185,7 @@ pub(super) fn credential(paths: &Paths, id: &str) -> ltt_domain::Result<String> 
     }
     Ok(value)
 }
-pub(super) fn profile(paths: &Paths, id: Uuid) -> ltt_domain::Result<AccessProfile> {
+pub(super) fn profile(paths: &Paths, id: Uuid) -> pts_domain::Result<AccessProfile> {
     load(paths)?
         .profiles
         .into_iter()
@@ -138,7 +196,7 @@ pub(super) fn authenticate(
     paths: &Paths,
     id: &str,
     secret: &str,
-) -> ltt_domain::Result<AccessProfile> {
+) -> pts_domain::Result<AccessProfile> {
     let id = Uuid::parse_str(id).map_err(|_| denied())?;
     if credential(paths, &id.to_string())? != secret {
         return Err(denied());
@@ -149,7 +207,7 @@ pub(super) fn authenticate(
     }
     Ok(p)
 }
-fn view(paths: &Paths, p: AccessProfile) -> ltt_domain::Result<ProfileView> {
+fn view(paths: &Paths, p: AccessProfile) -> pts_domain::Result<ProfileView> {
     let path = paths
         .data
         .join("profile-audit")
@@ -160,14 +218,14 @@ fn view(paths: &Paths, p: AccessProfile) -> ltt_domain::Result<ProfileView> {
         Audit::default()
     };
     Ok(ProfileView {
-        etag: ltt_storage::hash(&serde_json::to_vec(&p).unwrap()),
+        etag: pts_storage::hash(&serde_json::to_vec(&p).unwrap()),
         profile: p,
         last_used_at: audit.last_used_at,
         last_error: audit.last_error,
     })
 }
 pub(super) fn audit(paths: &Paths, id: Uuid, error: Option<&ApiError>) {
-    let result = (|| -> ltt_domain::Result<()> {
+    let result = (|| -> pts_domain::Result<()> {
         let dir = paths.data.join("profile-audit");
         private_dir(&dir).map_err(err)?;
         let code = error.map(|e| {
@@ -189,13 +247,13 @@ pub(super) fn audit(paths: &Paths, id: Uuid, error: Option<&ApiError>) {
         eprintln!("profile audit unavailable");
     }
 }
-fn validate_settings(paths: &Paths, name: &str, ids: &mut Vec<Uuid>) -> ltt_domain::Result<()> {
+fn validate_settings(paths: &Paths, name: &str, ids: &mut Vec<Uuid>) -> pts_domain::Result<()> {
     if name.trim().is_empty() || name.chars().count() > 100 {
         return Err(ApiError::field("name", "Название профиля: 1..100 символов"));
     }
     ids.sort();
     ids.dedup();
-    let known = ltt_storage::Store::new(&paths.data)?.request("projects.list", json!({}))?;
+    let known = pts_storage::Store::new(&paths.data)?.request("projects.list", json!({}))?;
     for id in ids {
         if !known["projects"]
             .as_array()
@@ -212,7 +270,7 @@ pub(super) fn owner_request(
     paths: &Paths,
     method: &str,
     params: Value,
-) -> ltt_domain::Result<Value> {
+) -> pts_domain::Result<Value> {
     prepare_database_bindings(paths)?;
     let params = match method {
         "access.create" => {
@@ -232,7 +290,7 @@ pub(super) fn owner_request(
         "access.revoke" => json!(decode::<AccessRevoke>(params)?),
         _ => params,
     };
-    let mut state = load(paths)?;
+    let mut state = reconcile_projects(paths)?;
     if method == "access.list" {
         let _: Empty = decode(params)?;
         let context = database_context(paths)?;
@@ -242,7 +300,7 @@ pub(super) fn owner_request(
                 .into_iter()
                 .filter(|p| state.database_bindings.get(&p.id) == Some(&context))
                 .map(|p| view(paths, p))
-                .collect::<ltt_domain::Result<_>>()?
+                .collect::<pts_domain::Result<_>>()?
         }));
     }
     let request_id = params
@@ -299,6 +357,7 @@ pub(super) fn owner_request(
                 id: input.request_id,
                 name: input.name.trim().into(),
                 project_ids: input.project_ids,
+                auto_add_projects: input.auto_add_projects,
                 write: input.write,
                 project_context: input.project_context,
                 enabled: true,
@@ -322,6 +381,7 @@ pub(super) fn owner_request(
             check_etag(paths, &p, &input.expected_etag)?;
             p.name = input.name.trim().into();
             p.project_ids = input.project_ids;
+            p.auto_add_projects = input.auto_add_projects;
             p.write = input.write;
             p.project_context = input.project_context;
             p.enabled = input.enabled;
@@ -358,6 +418,13 @@ pub(super) fn owner_request(
     state
         .database_bindings
         .insert(p.id, database_context(paths)?);
+    // Every explicit settings write acknowledges the current catalog. In
+    // particular, enabling/re-enabling must not grant projects added while off.
+    state
+        .auto_add_seen_projects
+        .entry(p.id)
+        .or_default()
+        .extend(connected_projects(paths)?);
     let result = view(paths, p.clone())?;
     state.profiles.retain(|old| old.id != p.id);
     state.profiles.push(p);
@@ -381,8 +448,14 @@ pub(super) fn owner_request(
     }
     Ok(json!(result))
 }
-fn replay(receipt: &Receipt, method: &str, params: &Value) -> ltt_domain::Result<Value> {
-    if receipt.method != method || receipt.params != *params {
+fn replay(receipt: &Receipt, method: &str, params: &Value) -> pts_domain::Result<Value> {
+    let mut recorded = receipt.params.clone();
+    if matches!(receipt.method.as_str(), "access.create" | "access.update")
+        && let Some(recorded) = recorded.as_object_mut()
+    {
+        recorded.entry("auto_add_projects").or_insert(json!(false));
+    }
+    if receipt.method != method || recorded != *params {
         return Err(ApiError::new(
             ErrorCode::IdempotencyMismatch,
             "request_id уже использован с другими данными",
@@ -390,7 +463,7 @@ fn replay(receipt: &Receipt, method: &str, params: &Value) -> ltt_domain::Result
     }
     Ok(json!(receipt.result))
 }
-fn check_etag(paths: &Paths, p: &AccessProfile, etag: &str) -> ltt_domain::Result<()> {
+fn check_etag(paths: &Paths, p: &AccessProfile, etag: &str) -> pts_domain::Result<()> {
     let current = view(paths, p.clone())?;
     if current.etag != etag {
         let mut e = ApiError::new(ErrorCode::Conflict, "Настройки профиля изменены");
@@ -405,12 +478,17 @@ pub(super) fn authorize(
     id: Uuid,
     method: &str,
     params: &mut Value,
-) -> ltt_domain::Result<AccessProfile> {
+) -> pts_domain::Result<AccessProfile> {
     prepare_database_bindings(paths)?;
-    if !binding_matches(paths, &load(paths)?, id)? {
+    let state = reconcile_projects(paths)?;
+    if !binding_matches(paths, &state, id)? {
         return Err(denied());
     }
-    let p = profile(paths, id)?;
+    let p = state
+        .profiles
+        .into_iter()
+        .find(|p| p.id == id)
+        .ok_or_else(denied)?;
     if !p.enabled {
         return Err(denied());
     }
@@ -573,11 +651,276 @@ pub(super) fn redact_error(error: &mut ApiError, p: Option<&AccessProfile>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn connect_project(paths: &Paths, name: &str) -> Uuid {
+        let folder = paths.data.join(name);
+        fs::create_dir_all(&folder).unwrap();
+        let result = pts_storage::Store::new(&paths.data)
+            .unwrap()
+            .request(
+                "projects.connect",
+                json!({"path":folder,"request_id":Uuid::new_v4()}),
+            )
+            .unwrap();
+        Uuid::parse_str(result["project_id"].as_str().unwrap()).unwrap()
+    }
+    fn create_auto(paths: &Paths, ids: &[Uuid], automatic: bool) -> ProfileView {
+        decode(
+            owner_request(
+                paths,
+                "access.create",
+                json!({
+                    "request_id":Uuid::new_v4(),"name":"Agent","project_ids":ids,
+                    "auto_add_projects":automatic,"write":false,"project_context":false
+                }),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    }
+    fn update_settings(paths: &Paths, current: &ProfileView, changes: Value) -> ProfileView {
+        let p = &current.profile;
+        let mut params = json!({"request_id":Uuid::new_v4(),"profile_id":p.id,
+            "expected_etag":current.etag,"name":p.name,"project_ids":p.project_ids,
+            "auto_add_projects":p.auto_add_projects,"write":p.write,
+            "project_context":p.project_context,"enabled":p.enabled});
+        for (key, value) in changes.as_object().unwrap() {
+            params[key] = value.clone();
+        }
+        decode(owner_request(paths, "access.update", params).unwrap()).unwrap()
+    }
+    fn current_profile(paths: &Paths, id: Uuid) -> ProfileView {
+        let list: AccessList =
+            decode(owner_request(paths, "access.list", json!({})).unwrap()).unwrap();
+        list.profiles
+            .into_iter()
+            .find(|p| p.profile.id == id)
+            .unwrap()
+    }
+    #[test]
+    fn auto_add_grants_only_new_projects_and_preserves_manual_removal_and_rights() {
+        let (_root, paths, personal) = setup();
+        let existing = connect_project(&paths, "existing");
+        let first = create_auto(&paths, &[personal], true);
+        let fixed = create_auto(&paths, &[personal], false);
+        let added = connect_project(&paths, "new");
+        // A live MCP authorization sees a newly connected project without a UI
+        // settings refresh, reconnect or another owner write.
+        let granted = authorize(
+            &paths,
+            first.profile.id,
+            "tasks.list",
+            &mut json!({"project_id":added}),
+        )
+        .unwrap();
+        assert!(granted.project_ids.contains(&added));
+        assert!(!granted.project_ids.contains(&existing));
+        assert!(!granted.write && !granted.project_context);
+        assert!(matches!(
+            authorize(
+                &paths,
+                first.profile.id,
+                "tasks.create",
+                &mut json!({"project_id":added})
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::AccessDenied
+        ));
+        assert!(matches!(
+            authorize(
+                &paths,
+                fixed.profile.id,
+                "tasks.list",
+                &mut json!({"project_id":added})
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::AccessDenied
+        ));
+        let fresh = current_profile(&paths, first.profile.id);
+        assert_ne!(fresh.etag, first.etag);
+        assert_eq!(current_profile(&paths, first.profile.id).etag, fresh.etag);
+        let stale = json!({"request_id":Uuid::new_v4(),"profile_id":first.profile.id,"expected_etag":first.etag,
+            "name":"stale","project_ids":[personal],"auto_add_projects":true,"write":false,"project_context":false,"enabled":true});
+        assert!(matches!(
+            owner_request(&paths, "access.update", stale)
+                .unwrap_err()
+                .code,
+            ErrorCode::Conflict
+        ));
+        let removed = update_settings(&paths, &fresh, json!({"project_ids":[personal]}));
+        assert!(
+            !current_profile(&paths, first.profile.id)
+                .profile
+                .project_ids
+                .contains(&added)
+        );
+        assert_eq!(connect_project(&paths, "new"), added);
+        assert!(matches!(
+            authorize(
+                &paths,
+                first.profile.id,
+                "tasks.list",
+                &mut json!({"project_id":added})
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::AccessDenied
+        ));
+        assert_eq!(current_profile(&paths, first.profile.id).etag, removed.etag);
+    }
+    #[test]
+    fn auto_add_enable_disable_and_reenable_snapshot_existing_catalog() {
+        let (_root, paths, personal) = setup();
+        let first = create_auto(&paths, &[personal], false);
+        let before = connect_project(&paths, "before-enable");
+        let enabled = update_settings(&paths, &first, json!({"auto_add_projects":true}));
+        assert!(!enabled.profile.project_ids.contains(&before));
+        let after = connect_project(&paths, "after-enable");
+        let granted = current_profile(&paths, first.profile.id);
+        assert!(granted.profile.project_ids.contains(&after));
+        let disabled = update_settings(&paths, &granted, json!({"auto_add_projects":false}));
+        assert!(disabled.profile.project_ids.contains(&after));
+        let while_off = connect_project(&paths, "while-off");
+        assert_eq!(
+            current_profile(&paths, first.profile.id).etag,
+            disabled.etag
+        );
+        let enabled = update_settings(&paths, &disabled, json!({"auto_add_projects":true}));
+        assert!(!enabled.profile.project_ids.contains(&while_off));
+        let revoked: ProfileView = decode(owner_request(&paths, "access.revoke", json!({"request_id":Uuid::new_v4(),"profile_id":first.profile.id,"expected_etag":enabled.etag})).unwrap()).unwrap();
+        let while_revoked = connect_project(&paths, "while-revoked");
+        assert_eq!(current_profile(&paths, first.profile.id).etag, revoked.etag);
+        let resumed = update_settings(&paths, &revoked, json!({"enabled":true}));
+        assert!(!resumed.profile.project_ids.contains(&while_revoked));
+        let newest = connect_project(&paths, "after-resume");
+        assert!(
+            current_profile(&paths, first.profile.id)
+                .profile
+                .project_ids
+                .contains(&newest)
+        );
+    }
+    #[test]
+    fn auto_add_stays_bound_to_original_database() {
+        let (_root, paths, personal) = setup();
+        let first = create_auto(&paths, &[personal], true);
+        let store = pts_storage::Store::new(&paths.data).unwrap();
+        let initial = store.request("database.get", json!({})).unwrap();
+        prepare_database_switch(&paths).unwrap();
+        store
+            .request(
+                "database.create",
+                json!({"path":paths.data.join("other.sqlite3"),"request_id":Uuid::new_v4()}),
+            )
+            .unwrap();
+        let unrelated = connect_project(&paths, "other-database-project");
+        assert_eq!(
+            owner_request(&paths, "access.list", json!({})).unwrap()["profiles"],
+            json!([])
+        );
+        assert!(matches!(
+            authorize(&paths, first.profile.id, "projects.list", &mut json!({}))
+                .unwrap_err()
+                .code,
+            ErrorCode::AccessDenied
+        ));
+        assert!(
+            !profile(&paths, first.profile.id)
+                .unwrap()
+                .project_ids
+                .contains(&unrelated)
+        );
+        prepare_database_switch(&paths).unwrap();
+        store
+            .request(
+                "database.open",
+                json!({"path":initial["path"],"request_id":Uuid::new_v4()}),
+            )
+            .unwrap();
+        let same_db = connect_project(&paths, "original-database-project");
+        let current = current_profile(&paths, first.profile.id);
+        assert!(current.profile.project_ids.contains(&same_db));
+        assert!(!current.profile.project_ids.contains(&unrelated));
+    }
+    #[test]
+    fn old_profiles_and_receipts_default_to_manual_and_remain_replayable() {
+        let (_root, paths, personal) = setup();
+        let id = Uuid::new_v4();
+        let request = json!({"request_id":id,"name":"Legacy","project_ids":[personal]});
+        let first = owner_request(&paths, "access.create", request.clone()).unwrap();
+        let mut old = serde_json::to_value(load(&paths).unwrap()).unwrap();
+        old.as_object_mut()
+            .unwrap()
+            .remove("auto_add_seen_projects");
+        old["profiles"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("auto_add_projects");
+        old["pending"]["receipt"]["params"]
+            .as_object_mut()
+            .unwrap()
+            .remove("auto_add_projects");
+        old["pending"]["receipt"]["result"]["profile"]
+            .as_object_mut()
+            .unwrap()
+            .remove("auto_add_projects");
+        write_json(&paths.data.join("profiles.json"), &old).unwrap();
+        let added = connect_project(&paths, "later");
+        let replayed = owner_request(&paths, "access.create", request.clone()).unwrap();
+        assert_eq!(replayed, first);
+        // The same old format also occurs in finalized receipt files, not just
+        // the recoverable pending slot in profiles.json.
+        write_json(
+            &paths
+                .data
+                .join("access-receipts")
+                .join(format!("{id}.json")),
+            &old["pending"]["receipt"],
+        )
+        .unwrap();
+        old["pending"] = Value::Null;
+        write_json(&paths.data.join("profiles.json"), &old).unwrap();
+        assert_eq!(
+            owner_request(&paths, "access.create", request.clone()).unwrap(),
+            first
+        );
+        let current = current_profile(&paths, id);
+        assert!(!current.profile.auto_add_projects);
+        assert!(!current.profile.project_ids.contains(&added));
+        let mut different = request;
+        different["auto_add_projects"] = json!(true);
+        assert!(matches!(
+            owner_request(&paths, "access.create", different)
+                .unwrap_err()
+                .code,
+            ErrorCode::IdempotencyMismatch
+        ));
+    }
+    #[test]
+    fn missing_auto_add_snapshot_recovers_without_granting_existing_projects() {
+        let (_root, paths, personal) = setup();
+        let first = create_auto(&paths, &[personal], true);
+        let mut state = load(&paths).unwrap();
+        state.auto_add_seen_projects.clear();
+        write_json(&paths.data.join("profiles.json"), &state).unwrap();
+        let existing = connect_project(&paths, "before-recovery");
+        let recovered = current_profile(&paths, first.profile.id);
+        assert!(!recovered.profile.project_ids.contains(&existing));
+        assert_eq!(recovered.etag, first.etag);
+        let future = connect_project(&paths, "after-recovery");
+        assert!(
+            current_profile(&paths, first.profile.id)
+                .profile
+                .project_ids
+                .contains(&future)
+        );
+    }
     fn setup() -> (tempfile::TempDir, Paths, Uuid) {
         let dir = tempfile::tempdir().unwrap();
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let paths = Paths::new(dir.path(), true).unwrap();
-        let projects = ltt_storage::Store::new(dir.path())
+        let projects = pts_storage::Store::new(dir.path())
             .unwrap()
             .request("projects.list", json!({}))
             .unwrap();

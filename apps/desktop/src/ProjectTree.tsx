@@ -1,13 +1,30 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ChevronDown, Folder, Home } from 'lucide-react';
 import type { ProjectView } from './bridge';
 import { projectParents } from './hierarchy';
 import styles from './App.module.css';
 
-export function ProjectTree({ projects, personalId, selectedId, disabled, onSelect }: {
+export function ProjectTree({ projects, personalId, selectedId, disabled, onSelect, onOpenFolder }: {
   projects: ProjectView[]; personalId?: string | null; selectedId: string; disabled: boolean;
   onSelect: (id: string) => void;
+  onOpenFolder?: (id: string) => void;
 }) {
+  const [menu, setMenu] = useState<{ project: ProjectView; x: number; y: number; trigger: HTMLElement } | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const currentMenuProject = menu && projects.find(project => project.project_id === menu.project.project_id);
+  function closeMenu() { menu?.trigger.focus(); setMenu(null); }
+  useEffect(() => {
+    if (!menu) return;
+    (menuRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)') ?? menuRef.current)?.focus();
+    const dismiss = (event: PointerEvent) => { if (!menuRef.current?.contains(event.target as Node)) setMenu(null); };
+    const close = () => setMenu(null);
+    window.addEventListener('pointerdown', dismiss);
+    window.addEventListener('resize', close);
+    window.addEventListener('scroll', close, true);
+    return () => { window.removeEventListener('pointerdown', dismiss); window.removeEventListener('resize', close); window.removeEventListener('scroll', close, true); };
+  }, [menu]);
+  useEffect(() => { if (disabled || (menu && !currentMenuProject)) setMenu(null); }, [disabled, currentMenuProject, menu]);
   const parents = useMemo(() => projectParents(projects, personalId), [projects, personalId]);
   const children = useMemo(() => {
     const groups = new Map<string | null, ProjectView[]>();
@@ -38,18 +55,30 @@ export function ProjectTree({ projects, personalId, selectedId, disabled, onSele
       return next;
     });
   }
-  return <ul className={styles.treeList}>{(children.get(null) ?? []).map(project =>
+  return <><ul className={styles.treeList}>{(children.get(null) ?? []).map(project =>
     <ProjectNode key={project.project_id} project={project} children={children} personalId={personalId}
-      selectedId={selectedId} disabled={disabled} onSelect={onSelect} expanded={expanded} onToggle={toggle} />)}</ul>;
+      selectedId={selectedId} disabled={disabled} onSelect={onSelect} expanded={expanded} onToggle={toggle}
+      onContext={(project, x, y, trigger) => { if (!disabled) setMenu({ project, x, y, trigger }); }} />)}</ul>
+    {menu && currentMenuProject && !disabled && createPortal(<div ref={menuRef} role="menu" tabIndex={-1} aria-label={`Меню проекта: ${currentMenuProject.name}`} className={styles.projectContextMenu}
+      style={{ left: Math.max(8, Math.min(menu.x, window.innerWidth - 296)), top: Math.max(8, Math.min(menu.y, window.innerHeight - 64)) }}
+      onContextMenu={event => event.preventDefault()} onKeyDown={event => {
+        if (event.key === 'Escape' || event.key === 'Tab') { event.preventDefault(); event.stopPropagation(); closeMenu(); }
+        if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) { event.preventDefault(); menuRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus(); }
+      }}>
+      <button type="button" role="menuitem" disabled={!onOpenFolder || currentMenuProject.project_id === personalId || !currentMenuProject.canonical_path || currentMenuProject.availability === 'unavailable'}
+        onClick={() => { const id = currentMenuProject.project_id; closeMenu(); onOpenFolder?.(id); }}>Открыть в файловом менеджере</button>
+    </div>, document.body)}
+  </>;
 }
 
 type NodeProps = {
   project: ProjectView; children: Map<string | null, ProjectView[]>; personalId?: string | null;
   selectedId: string; disabled: boolean; onSelect: (id: string) => void;
   expanded: Set<string>; onToggle: (id: string) => void;
+  onContext: (project: ProjectView, x: number, y: number, trigger: HTMLElement) => void;
 };
 function ProjectNode(props: NodeProps) {
-  const { project, children, personalId, selectedId, disabled, onSelect, expanded, onToggle } = props;
+  const { project, children, personalId, selectedId, disabled, onSelect, expanded, onToggle, onContext } = props;
   const nested = children.get(project.project_id) ?? [];
   const open = expanded.has(project.project_id);
   return <li>
@@ -57,6 +86,9 @@ function ProjectNode(props: NodeProps) {
       {nested.length > 0 ? <button type="button" className={styles.treeToggle} aria-expanded={open} aria-label={`${open ? 'Свернуть' : 'Развернуть'} проект: ${project.name}`} onClick={() => onToggle(project.project_id)}><ChevronDown size={14} className={open ? '' : styles.chevronClosed} /></button> : <span className={styles.treeSpacer} />}
       <button type="button" className={`${styles.projectButton} ${project.project_id === selectedId ? styles.selected : ''}`}
         aria-label={project.name} aria-current={project.project_id === selectedId ? 'page' : undefined}
+        aria-haspopup="menu"
+        onContextMenu={event => { event.preventDefault(); onContext(project, event.clientX, event.clientY, event.currentTarget); }}
+        onKeyDown={event => { if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) { event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); onContext(project, rect.left, rect.bottom, event.currentTarget); } }}
         disabled={disabled} onClick={() => onSelect(project.project_id)}>
         {project.project_id === personalId ? <Home size={17} /> : <Folder size={17} />}<span>{project.name}</span>
         {project.availability !== 'available' && <span className={styles.unavailableMark} aria-label="Недоступен для записи">!</span>}

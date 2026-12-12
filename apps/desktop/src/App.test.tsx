@@ -18,7 +18,7 @@ function project(id: string, name: string): ProjectView {
   return { project_id: id, name, canonical_path: `/tmp/projects/${name}`, availability: 'available', etag: 'project-etag', diagnostics: [], project: { schema_version: 1, id, name, description: '', created_at: timestamp, updated_at: timestamp, archived_at: null, revision: 1 } };
 }
 function task(title: string, owner = personalId): TaskView {
-  return { task: { schema_version: 2, id: crypto.randomUUID(), project_id: owner, parent_task_id: null, title, description: '', status: 'todo', priority: 'none', planned_on: null, due: null, tags: [], checklist: [], file_links: [], source: null, created_at: timestamp, updated_at: timestamp, completed_at: null, deleted_at: null, revision: 1, extensions: {} }, etag: 'etag-one', availability: 'available', committed: true, index_pending: false };
+  return { task: { schema_version: 2, id: crypto.randomUUID(), project_id: owner, parent_task_id: null, title, description: '', outcome: '', status: 'todo', priority: 'none', planned_on: null, due: null, tags: [], checklist: [], file_links: [], source: null, created_at: timestamp, updated_at: timestamp, completed_at: null, deleted_at: null, revision: 1, extensions: {} }, etag: 'etag-one', availability: 'available', committed: true, index_pending: false };
 }
 function apiError(code: ApiError['code'], message: string): ApiError {
   return { code, message, retryable: true, request_id: null, field_errors: {}, current: null };
@@ -87,7 +87,7 @@ describe('P02 task interface', () => {
   });
 
   it('does not optimistically complete on conflict; refreshing obtains the current version', async () => {
-    const initial = task('Проверить контракт'); taskViews = [initial];
+    const initial = task('Проверить контракт'); initial.task.outcome = 'Контракт проверен'; taskViews = [initial];
     api.updateTask.mockImplementationOnce(async () => { taskViews = [{ ...initial, etag: 'external-version', task: { ...initial.task, status: 'done', completed_at: timestamp, revision: 2 } }]; throw apiError('CONFLICT', 'Файл изменён другим процессом'); });
     const user = userEvent.setup(); mount(); await ready();
     const checkbox = await screen.findByRole('checkbox', { name: 'Завершить: Проверить контракт' });
@@ -106,7 +106,7 @@ describe('P02 task interface', () => {
   });
 
   it('reuses a status-operation request ID after a lost response', async () => {
-    taskViews = [task('Не дублировать операцию')];
+    const prepared = task('Не дублировать операцию'); prepared.task.outcome = 'Готово'; taskViews = [prepared];
     api.updateTask.mockRejectedValueOnce(apiError('IO_ERROR', 'Нет ответа'));
     const user = userEvent.setup(); mount(); await ready();
     await user.click(await screen.findByRole('checkbox', { name: 'Завершить: Не дублировать операцию' }));
@@ -183,12 +183,14 @@ describe('P02 task interface', () => {
   it('restarts an expired pagination cursor without discarding the task draft', async () => {
     const first = task('Первая страница');
     api.listTasks.mockResolvedValueOnce({ tasks: [first], diagnostics: [], next_cursor: 'old-cursor' });
-    api.listTasks.mockRejectedValueOnce(apiError('CURSOR_EXPIRED', 'Список изменён агентом'));
+    let rejectPage: (reason: unknown) => void = () => {};
+    api.listTasks.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectPage = reject; }));
     taskViews = [task('Актуальный список')];
     const user = userEvent.setup(); mount(); await ready();
     const input = screen.getByRole('textbox', { name: 'Название задачи' });
     await user.type(input, 'Черновик');
-    await user.click(await screen.findByRole('button', { name: 'Загрузить ещё задачи' }));
+    await waitFor(() => expect(api.listTasks).toHaveBeenCalledTimes(2));
+    rejectPage(apiError('CURSOR_EXPIRED', 'Список изменён агентом'));
     await screen.findByRole('checkbox', { name: 'Завершить: Актуальный список' });
     expect(input).toHaveValue('Черновик');
     expect(api.listTasks.mock.calls[1][1]).toBe('old-cursor');
@@ -266,6 +268,7 @@ describe('Task card', () => {
     fireEvent.change(screen.getByLabelText('Дедлайн (необязательно)'), { target: { value: '2026-12-20' } });
     await user.click(screen.getByRole('button', { name: 'Сохранить изменения' }));
     await waitFor(() => expect(api.patchTask).toHaveBeenCalledWith(expect.objectContaining({ etag: 'etag-one' }), { description: 'Проверить результат', due: { kind: 'date', date: '2026-12-20' } }, expect.any(String)));
+    await user.click(await screen.findByRole('button', { name: 'Карточка' }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Убрать дедлайн' })).toBeEnabled());
     await user.click(screen.getByRole('button', { name: 'Убрать дедлайн' }));
     await user.click(screen.getByRole('button', { name: 'Сохранить изменения' }));
@@ -347,20 +350,25 @@ describe('Task card concurrency and drafts', () => {
 
   it('detaches a child explicitly without changing its description or deadline', async () => {
     const parent = task('Предок'), child = task('Дочерняя'); child.task.parent_task_id = parent.task.id; taskViews = [parent, child];
-    const user = userEvent.setup(); mount(); await ready(); await user.click(await screen.findByRole('button', { name: 'Дочерняя' }));
+    const user = userEvent.setup(); mount(); await ready();
+    expect(screen.queryByRole('button', { name: 'Дочерняя' })).not.toBeInTheDocument();
+    await user.click(await screen.findByRole('button', { name: 'Предок' }));
+    await user.click(await screen.findByRole('button', { name: 'Дочерняя' }));
     await user.selectOptions(screen.getByRole('combobox', { name: 'Родительская задача' }), '');
     await user.click(screen.getByRole('button', { name: 'Сохранить изменения' }));
     await waitFor(() => expect(api.patchTask.mock.calls[0][1]).toEqual({ parent_task_id: null }));
+    expect(await screen.findByRole('button', { name: 'Дочерняя' })).toBeVisible();
   });
 
-  it('keeps an open later-page card current when a save resets the project pages', async () => {
+  it('returns to the project after saving a later-page card and shows its saved value on reopening', async () => {
     const first = task('Первая'), later = task('Вторая страница'); taskViews = [first, later];
     api.listTasks.mockImplementation(async (_id: string, cursor?: string) => ({ tasks: structuredClone(cursor ? [taskViews[1]] : [taskViews[0]]), diagnostics: [], next_cursor: cursor ? null : 'next' }));
-    const user = userEvent.setup(); mount(); await ready(); await user.click(await screen.findByRole('button', { name: 'Загрузить ещё задачи' }));
+    const user = userEvent.setup(); mount(); await ready();
     await user.click(await screen.findByRole('button', { name: 'Вторая страница' }));
     await user.type(screen.getByRole('textbox', { name: 'Описание' }), 'Обновление');
     await user.click(screen.getByRole('button', { name: 'Сохранить изменения' }));
-    await screen.findByText('Изменения сохранены.');
+    await screen.findByRole('heading', { name: 'Личное', level: 1 });
+    await user.click(await screen.findByRole('button', { name: 'Вторая страница' }));
     expect(screen.queryByText('Задача изменилась вне карточки. Ваш черновик сохранён; при сохранении проверим версию.')).not.toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: 'Описание' })).toHaveValue('Обновление');
     expect(api.getTask).toHaveBeenCalledWith(personalId, later.task.id);
@@ -499,7 +507,7 @@ describe('Task page and user responsibility', () => {
     await user.click(screen.getByRole('button', { name: 'Сохранить изменения' }));
     await waitFor(() => expect(api.patchTask).toHaveBeenCalledTimes(1));
     expect(api.patchTask.mock.calls[0][1]).toEqual({ title: 'Новое название ещё' });
-    await screen.findByText('Изменения сохранены.');
+    await user.click(await screen.findByRole('button', { name: 'Новое название ещё' }));
     taskViews[0].availability = 'read_only';
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Редактировать название' })).not.toBeInTheDocument(), { timeout: 3500 });
     expect(screen.getByRole('heading', { name: 'Новое название ещё', level: 1 })).toBeVisible();
@@ -563,22 +571,21 @@ describe('Task page and user responsibility', () => {
     expect(checkbox).not.toBeChecked();
     await user.click(checkbox);
     await user.click(screen.getByRole('button', { name: 'Сохранить изменения' }));
-    await screen.findByText('Изменения сохранены.');
-    expect(api.patchTask.mock.calls[0][1]).toEqual({ extensions: { custom: { keep: 7 }, 'ltt.requires_user': true } });
+    await screen.findByRole('heading', { name: 'Личное', level: 1 });
+    expect(api.patchTask.mock.calls[0][1]).toEqual({ extensions: { custom: { keep: 7 }, 'pts.requires_user': true } });
     expect(taskViews[0].task.status).toBe('todo');
-    await user.click(screen.getByRole('button', { name: 'Назад к проекту' }));
     const taskLink = await screen.findByRole('button', { name: 'Отнести документы Для пользователя' });
     expect(within(taskLink).getByText('Для пользователя')).toBeVisible();
     await user.click(taskLink);
     expect(screen.getByRole('checkbox', { name: 'Задача для пользователя' })).toBeChecked();
     await user.click(screen.getByRole('checkbox', { name: 'Задача для пользователя' }));
     await user.click(screen.getByRole('button', { name: 'Сохранить изменения' }));
-    await waitFor(() => expect(api.patchTask.mock.calls[1][1]).toEqual({ extensions: { custom: { keep: 7 }, 'ltt.requires_user': false } }));
+    await waitFor(() => expect(api.patchTask.mock.calls[1][1]).toEqual({ extensions: { custom: { keep: 7 }, 'pts.requires_user': false } }));
   });
 
   it('shows user markers on completed, child and parent task links and disables the checkbox read-only', async () => {
     const parent = task('Родитель с пометкой'), child = task('Ребёнок с пометкой');
-    parent.task.extensions = { 'ltt.requires_user': true }; child.task.extensions = { 'ltt.requires_user': true };
+    parent.task.extensions = { 'pts.requires_user': true }; child.task.extensions = { 'pts.requires_user': true };
     parent.task.status = 'done'; child.task.parent_task_id = parent.task.id; taskViews = [parent, child];
     const user = userEvent.setup(); mount(); await ready();
     await user.click(screen.getByRole('button', { name: 'Завершённые (1)' }));
@@ -594,7 +601,7 @@ describe('Task page and user responsibility', () => {
 
   it('rebases only the edited marker onto newer extensions after a conflict', async () => {
     const initial = task('Конфликт пометки'); initial.task.extensions = { old: 1 }; taskViews = [initial];
-    const external = { ...initial, etag: 'fresh-marker-etag', task: { ...initial.task, extensions: { old: 2, other: 'new', 'ltt.requires_user': false } } };
+    const external = { ...initial, etag: 'fresh-marker-etag', task: { ...initial.task, extensions: { old: 2, other: 'new', 'pts.requires_user': false } } };
     api.patchTask.mockImplementationOnce(async () => { taskViews = [external]; throw { ...apiError('CONFLICT', 'Внешняя правка'), current: external }; });
     const user = userEvent.setup(); mount(); await ready();
     await user.click(await screen.findByRole('button', { name: 'Конфликт пометки' }));
@@ -605,14 +612,14 @@ describe('Task page and user responsibility', () => {
     await user.click(screen.getByRole('button', { name: 'Сохранить изменения' }));
     await waitFor(() => expect(api.patchTask).toHaveBeenCalledTimes(2));
     expect(api.patchTask.mock.calls[1][0].etag).toBe('fresh-marker-etag');
-    expect(api.patchTask.mock.calls[1][1]).toEqual({ extensions: { old: 2, other: 'new', 'ltt.requires_user': true } });
+    expect(api.patchTask.mock.calls[1][1]).toEqual({ extensions: { old: 2, other: 'new', 'pts.requires_user': true } });
   });
 
   it('updates an untouched checkbox after an external agent change', async () => {
     const initial = task('Пометка от агента'); taskViews = [initial];
     const user = userEvent.setup(); mount(); await ready();
     await user.click(await screen.findByRole('button', { name: 'Пометка от агента' }));
-    taskViews = [{ ...initial, etag: 'agent-change', task: { ...initial.task, extensions: { 'ltt.requires_user': true } } }];
+    taskViews = [{ ...initial, etag: 'agent-change', task: { ...initial.task, extensions: { 'pts.requires_user': true } } }];
     await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Задача для пользователя' })).toBeChecked(), { timeout: 3500 });
     expect(screen.getByRole('button', { name: 'Сохранить изменения' })).toBeDisabled();
   });
@@ -634,7 +641,7 @@ describe('Project task order and row interaction', () => {
     }
   }
   it('numbers rows and opens whitespace or deadline without opening on checkbox clicks', async () => {
-    const first = task('Первая'), second = task('Вторая'); second.task.due = { kind: 'date', date: '2026-12-20' }; taskViews = [first, second];
+    const first = task('Первая'), second = task('Вторая'); first.task.outcome = 'Готово'; second.task.due = { kind: 'date', date: '2026-12-20' }; taskViews = [first, second];
     const user = userEvent.setup(); mount(); await ready();
     expect(within(row('Первая')).getByLabelText('Номер задачи: 1')).toHaveTextContent('1');
     expect(within(row('Вторая')).getByLabelText('Номер задачи: 2')).toHaveTextContent('2');
@@ -650,7 +657,7 @@ describe('Project task order and row interaction', () => {
   });
   it('persists a relative drop in a partial page, renumbers confirmed order, and suppresses the drop click', async () => {
     const first = task('Первая'), second = task('Вторая'), unloaded = task('Не загружена'); taskViews = [first, second, unloaded];
-    api.listTasks.mockImplementation(async () => ({ tasks: structuredClone(taskViews.slice(0, 2)), diagnostics: [], next_cursor: 'more', order_etag: 'order-one' }));
+    api.listTasks.mockImplementation(async (_project: string, cursor?: string) => cursor ? new Promise(() => {}) : ({ tasks: structuredClone(taskViews.slice(0, 2)), diagnostics: [], next_cursor: 'more', order_etag: 'order-one' }));
     mount(); await ready();
     drop('Первая', 'Вторая', 'after');
     fireEvent.click(row('Вторая'));

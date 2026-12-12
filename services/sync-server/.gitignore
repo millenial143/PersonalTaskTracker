@@ -1,0 +1,15 @@
+/compose.yaml
+/.env
+/Caddyfile
+/processing-ca.pem
+/desktop-key.json
+/mobile-key.json
+/server-data/
+/runtime.env
+/root-ca.crt
+*.pts-recording.json
+
+/asr-ca.pem
+/llm-ca.pem
+
+/processor.env

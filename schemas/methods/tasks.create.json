@@ -187,6 +187,10 @@
         },
         "type": "array"
       },
+      "outcome": {
+        "default": "",
+        "type": "string"
+      },
       "parent_task_id": {
         "format": "uuid",
         "type": [
@@ -457,6 +461,11 @@
             "format": "uuid",
             "type": "string"
           },
+          "outcome": {
+            "default": "",
+            "description": "Plain-text result of completed work; absent in historical v2 records.",
+            "type": "string"
+          },
           "parent_task_id": {
             "format": "uuid",
             "type": [
@@ -523,6 +532,7 @@
           "extensions",
           "file_links",
           "id",
+          "outcome",
           "parent_task_id",
           "planned_on",
           "priority",

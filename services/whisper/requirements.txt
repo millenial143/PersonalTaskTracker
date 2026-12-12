@@ -1,0 +1,8 @@
+fastapi==0.121.3
+uvicorn==0.38.0
+pydantic==2.12.4
+openai-whisper==20250625
+faster-whisper==1.2.1
+ctranslate2==4.6.0
+torch==2.7.1
+numpy==2.2.6

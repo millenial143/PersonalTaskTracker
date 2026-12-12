@@ -1,0 +1,24 @@
+[package]
+name = "pts-sync-server"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+pts-domain = { path = "vendor/domain" }
+axum = "=0.8.6"
+tokio = { version = "=1.48.0", features = ["macros", "rt-multi-thread", "net", "time", "fs", "io-util", "signal"] }
+reqwest = { version = "=0.12.24", default-features = false, features = ["json", "rustls-tls", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "=1.0.145"
+rusqlite = { version = "0.43.0", features = ["bundled", "backup"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+sha2 = "0.10"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+futures-util = "0.3"
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

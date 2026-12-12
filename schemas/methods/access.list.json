@@ -71,6 +71,10 @@
       "AccessProfile": {
         "additionalProperties": false,
         "properties": {
+          "auto_add_projects": {
+            "default": false,
+            "type": "boolean"
+          },
           "created_at": {
             "type": "string"
           },
