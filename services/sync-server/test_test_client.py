@@ -117,6 +117,58 @@ class ClientTests(unittest.TestCase):
         self.assertIn("private transcript", visible)
         self.assertTrue(all(call.args[0] == "GET" for call in fake.request.call_args_list))
 
+    def test_retry_wire_wait_and_identity_without_audio_or_state_mutation(self):
+        state, _ = CLIENT.prepare_upload(self.audio, self.state, self.url, "diary", None)
+        before = self.state.read_bytes()
+        self.audio.unlink()
+        client = CLIENT.Client(self.url, "fixture-secret")
+        requests = []
+        def opened(request, **_):
+            requests.append(request)
+            if request.method == "POST":
+                self.assertIn("request_id", output.getvalue())
+                row = {"id": state["id"], "state": "transcribed"}
+            else:
+                row = {"id": state["id"], "state": "ready", "result_text": "processed fixture"}
+            return io.BytesIO(json.dumps({"recording": row}).encode())
+        client.opener = Mock(open=opened)
+        output = io.StringIO()
+        with patch.object(CLIENT, "Client", return_value=client), contextlib.redirect_stdout(output):
+            code = CLIENT.main(self.args("retry", "--state", self.state, "--wait", 5, "--interval", .001, "--show-text"))
+        self.assertEqual(code, 0)
+        self.assertEqual([r.method for r in requests], ["POST", "GET"])
+        self.assertEqual(requests[0].full_url, self.url + f"/v1/recordings/{state['id']}/retry")
+        self.assertEqual(requests[0].get_header("Content-type"), "application/json")
+        request_id = json.loads(output.getvalue().splitlines()[0])["request_id"]
+        uuid.UUID(request_id)
+        self.assertEqual(json.loads(requests[0].data), {"request_id": request_id})
+        self.assertIn("processed fixture", output.getvalue())
+        self.assertNotIn("fixture-secret", output.getvalue())
+        self.assertEqual(self.state.read_bytes(), before)
+
+    def test_retry_lost_response_reuses_explicit_request_id(self):
+        CLIENT.prepare_upload(self.audio, self.state, self.url, "diary", None)
+        fake = Mock()
+        fake.request.side_effect = [CLIENT.ClientError("Lost response"), self.row("transcribed")]
+        with patch.object(CLIENT, "Client", return_value=fake):
+            code, output, _ = self.run_main(self.args("retry", "--state", self.state))
+            self.assertEqual(code, 1)
+            request_id = json.loads(output)["request_id"]
+            self.assertEqual(self.run_main(self.args("retry", "--state", self.state, "--request-id", request_id))[0], 0)
+        self.assertEqual(fake.request.call_args_list[0], fake.request.call_args_list[1])
+
+    def test_retry_invalid_state_uuid_and_wait_precede_network(self):
+        CLIENT.prepare_upload(self.audio, self.state, self.url, "diary", None)
+        with patch.object(CLIENT, "Client") as client:
+            for extra in [("--request-id", "invalid"), ("--wait", "nan"), ("--interval", "0")]:
+                with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                    CLIENT.main(self.args("retry", "--state", self.state, *extra))
+            self.url = "https://other.example"
+            self.assertEqual(self.run_main(self.args("retry", "--state", self.state))[0], 1)
+            self.state.write_text("invalid json")
+            self.assertEqual(self.run_main(self.args("retry", "--state", self.state))[0], 1)
+        client.assert_not_called()
+
     def test_polling_is_get_only_and_respects_remaining_budget(self):
         row = {"id": str(uuid.uuid4()), "state": "transcribed"}
         fake = Mock()

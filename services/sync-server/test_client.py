@@ -94,7 +94,8 @@ class Client:
     def request(self, method: str, path: str, audio: bytes | None = None, headers: dict | None = None, timeout: float = 60) -> dict:
         fields = {"Authorization": "Bearer " + self.key, "Accept": "application/json", **(headers or {})}
         if audio is not None:
-            fields.update({"Content-Type": "audio/mpeg", "Content-Length": str(len(audio))})
+            fields.setdefault("Content-Type", "audio/mpeg")
+            fields["Content-Length"] = str(len(audio))
         request = urllib.request.Request(self.server + path, data=audio, headers=fields, method=method)
         try:
             with self.opener.open(request, timeout=timeout) as response:
@@ -119,7 +120,7 @@ class Client:
                 error.close()
             raise ClientError(f"Сервер отклонил запрос: HTTP {error.code}, {code}") from None
         except (ssl.SSLError, urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException):
-            raise ClientError("Не удалось выполнить запрос; проверьте адрес, TLS и доступность сервера. Для upload повторите ту же команду с прежним state-файлом") from None
+            raise ClientError("Не удалось выполнить запрос; проверьте адрес, TLS и доступность сервера. Для upload повторите ту же команду с прежним state-файлом; для retry также используйте напечатанный --request-id") from None
         except (ValueError, UnicodeError, RecursionError):
             raise ClientError("Некорректный JSON-ответ сервера") from None
 
@@ -245,8 +246,11 @@ def parser() -> argparse.ArgumentParser:
     upload.add_argument("--state", type=Path, help="По умолчанию <MP3>.pts-recording.json")
     status = commands.add_parser("status", help="Прочитать состояние без повторной загрузки MP3")
     status.add_argument("--state", required=True, type=Path)
+    retry = commands.add_parser("retry", help="Повторить обработку существующей записи без загрузки MP3")
+    retry.add_argument("--state", required=True, type=Path)
+    retry.add_argument("--request-id", help="UUID операции; повторите прежний после потерянного ответа")
     commands.add_parser("projects", help="Получить доступные мобильному ключу проекты")
-    for command in (upload, status):
+    for command in (upload, status, retry):
         command.add_argument("--wait", type=float, default=0, help="Ожидать ready/failed не более N секунд")
         command.add_argument("--interval", type=float, default=2, help="Интервал GET polling в секундах")
         command.add_argument("--show-text", action="store_true", help="Явно вывести transcript/result_text")
@@ -258,7 +262,7 @@ def main(argv: list[str] | None = None) -> int:
     args = arguments.parse_args(argv)
     try:
         server = server_url(args.server, args.allow_http)
-        if args.command in {"upload", "status"} and (not math.isfinite(args.wait) or args.wait < 0 or not math.isfinite(args.interval) or args.interval <= 0):
+        if args.command in {"upload", "status", "retry"} and (not math.isfinite(args.wait) or args.wait < 0 or not math.isfinite(args.interval) or args.interval <= 0):
             arguments.error("--wait должен быть конечным >= 0, --interval — конечным > 0")
         if args.command == "upload":
             if args.kind == "task":
@@ -270,6 +274,12 @@ def main(argv: list[str] | None = None) -> int:
                     arguments.error("--project должен быть UUID")
             elif args.project is not None:
                 arguments.error("diary не должна содержать --project")
+        if args.command == "retry":
+            state = read_state(args.state, server)
+            try:
+                request_id = str(uuid.UUID(args.request_id)) if args.request_id else str(uuid.uuid4())
+            except ValueError:
+                arguments.error("--request-id должен быть UUID")
         key = device_key(args.key_file)
         client = Client(server, key, args.ca)
         if args.command == "projects":
@@ -285,11 +295,18 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"recording_id": state["id"], "state_file": str(state_path)}, ensure_ascii=False), flush=True)
             query = urllib.parse.urlencode({"kind": state["kind"], **({"project_id": state["project_id"]} if state["project_id"] else {})})
             response = client.request("PUT", f"/v1/recordings/{state['id']}?{query}", audio, {"X-Audio-SHA256": state["audio_sha256"], "X-Created-At": state["created_at"]})
+        elif args.command == "retry":
+            print(json.dumps({"recording_id": state["id"], "request_id": request_id}, ensure_ascii=False), flush=True)
+            started = time.monotonic()
+            response = client.request("POST", f"/v1/recordings/{state['id']}/retry",
+                                      json.dumps({"request_id": request_id}).encode(),
+                                      {"Content-Type": "application/json"},
+                                      timeout=min(60, args.wait) if args.wait else 60)
         else:
             state = read_state(args.state, server)
             started = time.monotonic()
             response = client.request("GET", f"/v1/recordings/{state['id']}", timeout=min(60, args.wait) if args.wait else 60)
-        deadline = started + args.wait if args.command == "status" and args.wait else None
+        deadline = started + args.wait if args.command in {"status", "retry"} and args.wait else None
         return finish(client, recording(response, state["id"]), args.wait, args.interval, args.show_text, deadline)
     except ClientError as error:
         print(str(error), file=sys.stderr)
