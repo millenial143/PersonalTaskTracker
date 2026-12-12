@@ -177,6 +177,12 @@ def generate(args: argparse.Namespace) -> None:
             return
     args.engine = getattr(args, "engine", None) or configured_choice(directory, "PTS_ASR_ENGINE", ENGINES, "openai")
     args.model = getattr(args, "model", None) or configured_choice(directory, "PTS_ASR_MODEL", MODELS, "medium")
+    args.gpu_mode = getattr(args, "gpu_mode", None) or configured_choice(directory, "PTS_GPU_MODE", ("dedicated", "shared"), "dedicated")
+    args.gpu_state_dir = getattr(args, "gpu_state_dir", None)
+    if args.gpu_state_dir is None:
+        previous = directory / "runtime.env"
+        if previous.is_file():
+            args.gpu_state_dir = next((line.split("=", 1)[1] for line in previous.read_text().splitlines() if line.startswith("PTS_GPU_HOST_STATE_DIR=")), None)
     if not args.non_interactive:
         args.address = ask("Домен или IP машины Whisper", args.address)
         args.bind = ask("IP интерфейса (0.0.0.0 для доступа с другой машины)", args.bind)
@@ -185,6 +191,9 @@ def generate(args: argparse.Namespace) -> None:
         args.engine = ask("Движок: openai (официальный Whisper) или faster (faster-whisper)", args.engine)
         args.model = ask("Модель: tiny, base, small, medium или large-v3", args.model)
         args.gpu_device = ask("ID NVIDIA GPU, пусто — первая доступная GPU", args.gpu_device)
+        args.gpu_mode = ask("Режим GPU: dedicated или shared с LLM на той же машине", args.gpu_mode)
+        if args.gpu_mode == "shared":
+            args.gpu_state_dir = ask("Общий абсолютный локальный каталог GPU (тот же у LLM)", args.gpu_state_dir or "/srv/pts/gpu0")
     if args.engine not in ENGINES or args.model not in MODELS:
         raise ValueError("Выберите движок openai/faster и модель tiny/base/small/medium/large-v3")
     address = server_address(args.address)
@@ -209,6 +218,19 @@ def generate(args: argparse.Namespace) -> None:
     device = args.gpu_device.strip()
     if device and not re.fullmatch(r"(?:[0-9]+|(?:GPU|MIG)-[A-Za-z0-9/-]{1,120})", device):
         raise ValueError("--gpu-device: индекс NVIDIA GPU либо GPU-/MIG-UUID")
+    if args.gpu_mode not in ("dedicated", "shared"):
+        raise ValueError("Режим GPU: dedicated или shared")
+    state_directory = None
+    if args.gpu_mode == "shared":
+        if not args.gpu_state_dir or not Path(args.gpu_state_dir).is_absolute() or any(char in str(args.gpu_state_dir) for char in "\n\r$"):
+            raise ValueError("Для shared нужен абсолютный локальный --gpu-state-dir без переносов строк и $; одинаковый у Whisper и LLM")
+        state_directory = Path(args.gpu_state_dir).resolve()
+        from gpu_state import initialize, GpuState
+        if getattr(args, "init_gpu_state", False):
+            initialize(state_directory, device or "0")
+        else:
+            # Missing/corrupt state never silently becomes free on regeneration.
+            GpuState(state_directory, "whisper", device or "0").snapshot()
     supplied_key = os.environ.get("PTS_ASR_KEY", os.environ.get("LTT_ASR_KEY"))
     if supplied_key is None and not args.non_interactive:
         supplied_key = getpass.getpass("Ключ Whisper (пусто — сохранить существующий или сгенерировать): ") or None
@@ -219,14 +241,19 @@ def generate(args: argparse.Namespace) -> None:
     else:
         reservation["count"] = 1
     whisper = {
-        "image": "pts-whisper:local", "build": {"context": ".", "dockerfile": "Dockerfile", "target": "runtime"},
+        "init": True, "image": "pts-whisper:local", "build": {"context": ".", "dockerfile": "Dockerfile", "target": "runtime"},
         "env_file": [{"path": "runtime.env", "format": "raw"}],
         "environment": {"HOME": "/tmp", "XDG_CACHE_HOME": "/tmp/cache", "CUDA_CACHE_PATH": "/tmp/cuda-cache"},
         "volumes": ["model-cache:/models"], "read_only": True,
         "tmpfs": ["/tmp:size=768m,mode=1777"], "cap_drop": ["ALL"],
-        "security_opt": ["no-new-privileges:true"], "restart": "unless-stopped",
+        "security_opt": ["no-new-privileges:true"], "restart": "unless-stopped", "stop_grace_period": "45s",
         "deploy": {"resources": {"reservations": {"devices": [reservation]}}},
     }
+    runtime_gpu = f"PTS_GPU_MODE={args.gpu_mode}\nPTS_GPU_IDLE_SECONDS=10\nPTS_GPU_WAIT_SECONDS=30\nPTS_GPU_STOP_SECONDS=30\n"
+    if state_directory:
+        whisper["user"] = f"{os.getuid()}:{os.getgid()}"
+        whisper["volumes"].append({"type": "bind", "source": str(state_directory), "target": "/gpu-state", "bind": {"create_host_path": False}})
+        runtime_gpu += f"PTS_GPU_STATE_DIR=/gpu-state\nPTS_GPU_HOST_STATE_DIR={state_directory}\nPTS_GPU_ID={device or '0'}\n"
     binding = f"[{args.bind}]" if ":" in args.bind else args.bind
     caddy = {
         "image": "caddy:2.10.2-alpine", "ports": [f"{binding}:{args.https_port}:443"],
@@ -247,7 +274,7 @@ def generate(args: argparse.Namespace) -> None:
     compose = {"name": args.project, "services": {"whisper": whisper, "caddy": caddy},
                "volumes": {"model-cache": {}, "caddy-data": {}, "caddy-config": {}}}
     files = {
-        "runtime.env": f"PTS_ASR_KEY={key}\nPTS_MODEL_DIR=/models\nPTS_ASR_ENGINE={args.engine}\nPTS_ASR_MODEL={args.model}\n".encode(),
+        "runtime.env": f"PTS_ASR_KEY={key}\nPTS_MODEL_DIR=/models\nPTS_ASR_ENGINE={args.engine}\nPTS_ASR_MODEL={args.model}\n{runtime_gpu}".encode(),
         ".env": f"COMPOSE_PROJECT_NAME={args.project}\n".encode(),
         "compose.yaml": (json.dumps(compose, indent=2) + "\n").encode(),
         "Caddyfile": caddyfile.encode(),
@@ -277,12 +304,15 @@ def main() -> None:
     parser.add_argument("--engine", choices=ENGINES, default=None, help="Сохранённый движок либо openai при первой настройке")
     parser.add_argument("--model", choices=MODELS, default=None, help="Сохранённая модель либо medium при первой настройке")
     parser.add_argument("--gpu-device", default="", help="Индекс/UUID NVIDIA GPU; по умолчанию одна доступная GPU")
+    parser.add_argument("--gpu-mode", choices=("dedicated", "shared"), default=None)
+    parser.add_argument("--gpu-state-dir", help="Shared local absolute host directory, identical in both services")
+    parser.add_argument("--init-gpu-state", action="store_true", help="Explicit first initialization before either service runs; never resets existing state")
     generate(parser.parse_args())
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, OSError, EOFError, KeyboardInterrupt) as error:
+    except (ValueError, RuntimeError, OSError, EOFError, KeyboardInterrupt) as error:
         print(f"Ошибка настройки: {error}", file=sys.stderr)
         raise SystemExit(1)

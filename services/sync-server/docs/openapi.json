@@ -605,8 +605,8 @@
         "tags": [
           "Recordings"
         ],
-        "summary": "Retry a failed processing stage",
-        "description": "Uses a durable request_id receipt. Resets failed jobs to the retained stage (ASR or LLM) without discarding audio/transcript. Other states are returned unchanged. Reuse identical request_id after a lost response.\n\nRole: desktop or mobile.",
+        "summary": "Retry a failed or explicitly paused processing stage",
+        "description": "Uses a durable request_id receipt. Resets failed jobs and MODE_NOT_SUPPORTED-paused jobs to the retained stage (ASR or LLM) without discarding audio/transcript. Use after correcting processing configuration. Other states are returned unchanged. Reuse identical request_id after a lost response.\n\nRole: desktop or mobile.",
         "responses": {
           "200": {
             "description": "Success.",
@@ -1905,6 +1905,26 @@
                 "$ref": "#/components/schemas/Null"
               }
             ]
+          },
+          "result_title": {
+            "type": "string",
+            "nullable": true,
+            "description": "Structured v2 LLM result; null for legacy recordings and before successful processing."
+          },
+          "result_description": {
+            "type": "string",
+            "nullable": true,
+            "description": "Structured v2 LLM result; null for legacy recordings and before successful processing."
+          },
+          "result_model": {
+            "type": "string",
+            "nullable": true,
+            "description": "Structured v2 LLM result; null for legacy recordings and before successful processing."
+          },
+          "result_prompt_version": {
+            "type": "string",
+            "nullable": true,
+            "description": "Structured v2 LLM result; null for legacy recordings and before successful processing."
           }
         },
         "required": [
@@ -1918,7 +1938,11 @@
           "transcript",
           "result_text",
           "task_id",
-          "error"
+          "error",
+          "result_title",
+          "result_description",
+          "result_model",
+          "result_prompt_version"
         ]
       },
       "RecordingResult": {

@@ -116,7 +116,7 @@ class ConfigureTests(unittest.TestCase):
         with patch.dict(os.environ, {"PTS_ASR_KEY": key}), patch.object(CONFIGURE.os, "fchmod", side_effect=AssertionError("no chmod")):
             output = self.generate(self.args())
         self.assertNotIn(key, output)
-        self.assertEqual((self.root / "runtime.env").read_text(), f"PTS_ASR_KEY={key}\nPTS_MODEL_DIR=/models\nPTS_ASR_ENGINE=openai\nPTS_ASR_MODEL=medium\n")
+        self.assertEqual((self.root / "runtime.env").read_text(), f"PTS_ASR_KEY={key}\nPTS_MODEL_DIR=/models\nPTS_ASR_ENGINE=openai\nPTS_ASR_MODEL=medium\nPTS_GPU_MODE=dedicated\nPTS_GPU_IDLE_SECONDS=10\nPTS_GPU_WAIT_SECONDS=30\nPTS_GPU_STOP_SECONDS=30\n")
         self.assertEqual(stat.S_IMODE((self.root / "runtime.env").stat().st_mode), stat.S_IMODE(ordinary.stat().st_mode))
 
     def test_generated_key_and_project_survive_regeneration(self):
@@ -169,12 +169,39 @@ class ConfigureTests(unittest.TestCase):
         self.assertIn("PTS_ASR_ENGINE=faster\nPTS_ASR_MODEL=tiny\n", (self.root / "runtime.env").read_text())
 
     def test_interactive_engine_model_choices_and_blank_keep_defaults(self):
-        with patch("builtins.input", side_effect=["", "", "", "", "faster", "base", ""]), patch.object(CONFIGURE.getpass, "getpass", return_value=""):
+        with patch("builtins.input", side_effect=["", "", "", "", "faster", "base", "", ""]), patch.object(CONFIGURE.getpass, "getpass", return_value=""):
             self.generate(self.args(non_interactive=False))
         self.assertIn("PTS_ASR_ENGINE=faster\nPTS_ASR_MODEL=base\n", (self.root / "runtime.env").read_text())
-        with patch("builtins.input", side_effect=["y", "", "", "", "", "", "", ""]), patch.object(CONFIGURE.getpass, "getpass", return_value=""):
+        with patch("builtins.input", side_effect=["y", "", "", "", "", "", "", "", ""]), patch.object(CONFIGURE.getpass, "getpass", return_value=""):
             self.generate(self.args(non_interactive=False))
         self.assertIn("PTS_ASR_ENGINE=faster\nPTS_ASR_MODEL=base\n", (self.root / "runtime.env").read_text())
+
+    def test_shared_gpu_explicit_init_and_stable_existing_state(self):
+        from gpu_state import GpuState
+        state = self.root / "gpu"
+        args = self.args(gpu_mode="shared", gpu_state_dir=str(state), init_gpu_state=True)
+        self.generate(args)
+        compose = json.loads((self.root / "compose.yaml").read_text())
+        service = compose["services"]["whisper"]
+        self.assertTrue(service["init"])
+        self.assertEqual(service["user"], f"{os.getuid()}:{os.getgid()}")
+        self.assertEqual(service["volumes"][1]["source"], str(state))
+        self.assertFalse(service["volumes"][1]["bind"]["create_host_path"])
+        owner = GpuState(state, "llm").open()
+        lease = owner.try_acquire()
+        owner.close()
+        with patch("builtins.input", return_value="y"):
+            self.generate(self.args(gpu_mode=None))
+        self.assertEqual(GpuState(state, "whisper").snapshot()["generation"], lease["generation"])
+        self.assertEqual(GpuState(state, "whisper").snapshot()["owner"], "llm")
+        self.assertIn("PTS_GPU_MODE=shared", (self.root / "runtime.env").read_text())
+
+    def test_shared_state_needs_explicit_initialization(self):
+        with self.assertRaises((OSError, RuntimeError)):
+            self.generate(self.args(gpu_mode="shared", gpu_state_dir=str(self.root / "missing")))
+        self.assertFalse((self.root / "compose.yaml").exists())
+        with self.assertRaises(ValueError):
+            self.generate(self.args(gpu_mode="shared", gpu_state_dir="relative", init_gpu_state=True))
 
     def test_overwrite_requires_exact_y_even_non_interactive(self):
         self.generate(self.args())

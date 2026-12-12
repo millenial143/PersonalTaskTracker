@@ -40,6 +40,19 @@ class ConfigureTests(unittest.TestCase):
             CONFIGURE.generate(args)
         return output.getvalue()
 
+    def test_explicit_v2_gpu_and_timeout_settings(self):
+        with patch.dict(os.environ, {"PTS_LLM_KEY": "key"}, clear=True):
+            self.generate(self.args(llm_url="https://llm.example", llm_protocol="v2", gpu_mode="shared", llm_timeout_seconds=1900))
+        env = (self.root / "runtime.env").read_text()
+        for entry in ("PTS_LLM_PROTOCOL=v2", "PTS_GPU_MODE=shared", "PTS_LLM_TIMEOUT_SECONDS=1900"):
+            self.assertIn(entry + "\n", env)
+
+    def test_invalid_llm_settings_do_not_write_configuration(self):
+        for settings in ({"llm_protocol": "auto"}, {"gpu_mode": "unknown"}, {"llm_timeout_seconds": 0}):
+            with self.subTest(settings=settings), self.assertRaises(ValueError):
+                self.generate(self.args(**settings))
+            self.assertFalse((self.root / "runtime.env").exists())
+
     def test_cli_defaults_to_https_port_18000(self):
         script = self.root / "configure.py"
         shutil.copyfile(Path(__file__).with_name("configure.py"), script)
@@ -233,10 +246,10 @@ class ConfigureTests(unittest.TestCase):
             self.assertFalse((self.root / "runtime.env").exists())
 
     def test_interactive_llm_only_asks_both_urls_and_only_llm_key(self):
-        answers = ["", "", "", "", "", "https://llm.example.com", ""]
+        answers = ["", "", "", "", "", "https://llm.example.com", "v2", "shared", "1800", ""]
         with patch("builtins.input", side_effect=answers) as prompt, patch.object(CONFIGURE.getpass, "getpass", return_value="llm-token") as key_prompt:
             output = self.generate(self.args(non_interactive=False))
-        self.assertEqual(prompt.call_count, 7)
+        self.assertEqual(prompt.call_count, 10)
         self.assertIn("Whisper URL", prompt.call_args_list[4].args[0])
         self.assertIn("LLM URL", prompt.call_args_list[5].args[0])
         key_prompt.assert_called_once_with("Ключ LLM (ввод скрыт): ")
@@ -345,28 +358,28 @@ class ConfigureTests(unittest.TestCase):
     def test_interactive_generation_preserves_explicit_ca_and_empty_override(self):
         chosen = self.ca_file("chosen.crt")
         shared = self.ca_file("shared.crt", 1)
-        # Six answers configure the server and endpoint URLs; explicit CA flags
+        # Nine answers configure the server, endpoint URLs and LLM adapter; explicit CA flags
         # must not trigger extra prompts or be replaced by an empty answer.
-        answers = ["", "", "", "", "https://asr.example", "https://llm.example"]
+        answers = ["", "", "", "", "https://asr.example", "https://llm.example", "", "", ""]
         with patch("builtins.input", side_effect=answers) as prompt, patch.object(CONFIGURE.getpass, "getpass", return_value="token"):
             self.generate(self.args(non_interactive=False, asr_ca=chosen, llm_ca="", processing_ca=shared))
-        self.assertEqual(prompt.call_count, 6)
+        self.assertEqual(prompt.call_count, 9)
         self.assertEqual((self.root / "asr-ca.pem").read_bytes(), chosen.read_bytes())
         self.assertFalse((self.root / "llm-ca.pem").exists())
         self.assertIn("PTS_LLM_CA_FILE=\n", (self.root / "runtime.env").read_text())
 
     def test_interactive_generation_preserves_legacy_cli_ca_fallback(self):
         shared = self.ca_file("shared.crt")
-        answers = ["", "", "", "", "https://asr.example", "https://llm.example"]
+        answers = ["", "", "", "", "https://asr.example", "https://llm.example", "", "", ""]
         with patch("builtins.input", side_effect=answers) as prompt, patch.object(CONFIGURE.getpass, "getpass", return_value="token"):
             self.generate(self.args(non_interactive=False, processing_ca=shared))
-        self.assertEqual(prompt.call_count, 6)
+        self.assertEqual(prompt.call_count, 9)
         self.assertEqual((self.root / "asr-ca.pem").read_bytes(), shared.read_bytes())
         self.assertEqual((self.root / "llm-ca.pem").read_bytes(), shared.read_bytes())
 
     def test_interactive_paths_are_imported_without_manual_container_copy(self):
         asr = self.ca_file("whisper.crt")
-        answers = ["", "", "", "", "https://asr.example", "https://llm.example", str(asr), ""]
+        answers = ["", "", "", "", "https://asr.example", "https://llm.example", "", "", "", str(asr), ""]
         with patch("builtins.input", side_effect=answers), patch.object(CONFIGURE.getpass, "getpass", return_value="token"):
             self.generate(self.args(non_interactive=False))
         self.assertEqual((self.root / "asr-ca.pem").read_bytes(), asr.read_bytes())

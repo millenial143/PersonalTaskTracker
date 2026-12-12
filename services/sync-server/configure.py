@@ -163,6 +163,9 @@ def generate(args: argparse.Namespace) -> None:
         args.project = deployed or "pts-sync"
         if deployed:
             print(f"Сохранено имя существующего Compose-проекта: {deployed} (его тома данных)")
+    args.llm_protocol = getattr(args, "llm_protocol", None) or "legacy_v1"
+    args.llm_timeout_seconds = getattr(args, "llm_timeout_seconds", 1800)
+    args.gpu_mode = getattr(args, "gpu_mode", "dedicated")
     if not args.non_interactive:
         args.address = ask("Домен или IP сервера", args.address)
         args.bind = ask("IP интерфейса для входящих соединений", args.bind)
@@ -170,6 +173,12 @@ def generate(args: argparse.Namespace) -> None:
         args.tls = ask("Сертификат: internal (IP/локальная сеть) или public (публичный домен)", args.tls)
         args.asr_url = ask("Whisper URL, пусто — без распознавания", args.asr_url)
         args.llm_url = ask("LLM URL, пусто — без обработки текста", args.llm_url)
+    if not args.non_interactive and args.llm_url.strip():
+        args.llm_protocol = ask("Протокол LLM: v2 (новый сервер) или legacy_v1", args.llm_protocol)
+        args.gpu_mode = ask("GPU Whisper и LLM: shared (одна GPU) или dedicated", args.gpu_mode)
+        args.llm_timeout_seconds = int(ask("Таймаут LLM, секунд", str(args.llm_timeout_seconds)))
+    if args.llm_protocol not in {"legacy_v1", "v2"} or args.gpu_mode not in {"shared", "dedicated"} or args.llm_timeout_seconds <= 0:
+        raise ValueError("Некорректный протокол, режим GPU или таймаут LLM")
     for stage, label in (("asr", "Whisper"), ("llm", "LLM")):
         if not hasattr(args, f"{stage}_ca"):
             setattr(args, f"{stage}_ca", None)
@@ -260,6 +269,8 @@ def generate(args: argparse.Namespace) -> None:
     # format:raw preserves $, # and quotes in tokens. Nothing is interpolated.
     values = {"PTS_ASR_URL": args.asr_url, "PTS_ASR_KEY": asr_key,
               "PTS_LLM_URL": args.llm_url, "PTS_LLM_KEY": llm_key,
+              "PTS_LLM_PROTOCOL": args.llm_protocol, "PTS_LLM_TIMEOUT_SECONDS": args.llm_timeout_seconds,
+              "PTS_GPU_MODE": args.gpu_mode,
               "PTS_PROCESSING_ALLOW_HTTP": str(args.allow_processing_http).lower(),
               "PTS_ASR_CA_FILE": "/config/asr-ca.pem" if "asr" in certificates else "",
               "PTS_LLM_CA_FILE": "/config/llm-ca.pem" if "llm" in certificates else ""}
@@ -321,6 +332,9 @@ def main() -> None:
     parser.add_argument("--tls", choices=("internal", "public"), default="internal")
     parser.add_argument("--asr-url", default="", help="Базовый HTTPS URL Whisper, без /v1/transcribe")
     parser.add_argument("--llm-url", default="", help="Базовый HTTPS URL LLM, без /v1/process")
+    parser.add_argument("--llm-protocol", choices=("legacy_v1", "v2"), default="legacy_v1", help="v2 для нового LangChain-сервера; legacy_v1 для прежнего API")
+    parser.add_argument("--llm-timeout-seconds", type=int, default=1800)
+    parser.add_argument("--gpu-mode", choices=("shared", "dedicated"), default="dedicated", help="shared: конечный пакет ASR, затем конечный пакет LLM")
     parser.add_argument("--allow-processing-http", action="store_true", help="Разрешить HTTP обработки в доверенной сети")
     ca_path = lambda value: Path(value) if value else ""
     parser.add_argument("--asr-ca", type=ca_path, help="Публичный CA Whisper на компьютере: импорт и read-only подключение в контейнер автоматически; пустая строка — системные CA")

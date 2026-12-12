@@ -80,12 +80,30 @@ impl From<serde_json::Error> for Error {
 
 #[derive(Clone)]
 pub struct Models {
+    pub llm_protocol: String,
+    pub llm_timeout_seconds: u64,
+    pub shared_gpu: bool,
     pub asr_url: String,
     pub asr_key: String,
     pub llm_url: String,
     pub llm_key: String,
     pub asr_ca_pem: Option<Vec<u8>>,
     pub llm_ca_pem: Option<Vec<u8>>,
+}
+impl Default for Models {
+    fn default() -> Self {
+        Self {
+            llm_protocol: "legacy_v1".into(),
+            llm_timeout_seconds: 1800,
+            shared_gpu: false,
+            asr_url: String::new(),
+            asr_key: String::new(),
+            llm_url: String::new(),
+            llm_key: String::new(),
+            asr_ca_pem: None,
+            llm_ca_pem: None,
+        }
+    }
 }
 impl Models {
     pub fn asr_enabled(&self) -> bool {

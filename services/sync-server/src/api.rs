@@ -230,8 +230,8 @@ async fn retry(
         return Ok(Json(v));
     }
     let old = store::recording(&tx, &id)?.ok_or_else(not_found)?;
-    if old["state"] == "failed" {
-        tx.execute("UPDATE recordings SET state=CASE WHEN stage='asr' THEN 'accepted' ELSE 'transcribed' END,attempts=0,next_attempt=0,error=NULL WHERE id=?1",[&id])?;
+    if old["state"] == "failed" || old["error"]["code"] == "MODE_NOT_SUPPORTED" {
+        tx.execute("UPDATE recordings SET state=CASE WHEN stage='asr' THEN 'accepted' ELSE 'transcribed' END,attempts=0,next_attempt=0,error=NULL,blocked_protocol=NULL WHERE id=?1",[&id])?;
     }
     let response = json!({"recording":store::recording(&tx,&id)?});
     store::save_receipt(&tx, &d.id, "retry", &input.request_id, &payload, &response)?;

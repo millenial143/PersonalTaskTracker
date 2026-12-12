@@ -286,6 +286,7 @@ async fn durable_stages_task_once_and_diary_conflict() {
         llm_key: "test".into(),
         asr_ca_pem: None,
         llm_ca_pem: None,
+        ..Models::default()
     }))
     .await;
     let id = Uuid::new_v4();
@@ -414,6 +415,7 @@ async fn bounded_model_stream_and_long_transcript_are_safe() {
         llm_key: "test".into(),
         asr_ca_pem: None,
         llm_ca_pem: None,
+        ..Models::default()
     }))
     .await;
     let id = Uuid::new_v4();
@@ -450,6 +452,7 @@ async fn bounded_model_stream_and_long_transcript_are_safe() {
         llm_key: "test".into(),
         asr_ca_pem: None,
         llm_ca_pem: None,
+        ..Models::default()
     }))
     .await;
     let id = Uuid::new_v4();
@@ -579,6 +582,7 @@ async fn prolonged_model_outages_resume_each_stage_and_create_only_one_task() {
         llm_key: "test".into(),
         asr_ca_pem: None,
         llm_ca_pem: None,
+        ..Models::default()
     }))
     .await;
     let id = Uuid::new_v4();
@@ -674,6 +678,7 @@ async fn optional_processing_asr_only_preserves_transcripts_and_resumes_after_re
         llm_key: String::new(),
         asr_ca_pem: None,
         llm_ca_pem: None,
+        ..Models::default()
     }))
     .await;
     let ids = [Uuid::from_u128(1), Uuid::from_u128(2)];
@@ -715,6 +720,7 @@ async fn optional_processing_asr_only_preserves_transcripts_and_resumes_after_re
             llm_key: "fixture-llm-key".into(),
             asr_ca_pem: None,
             llm_ca_pem: None,
+            ..Models::default()
         }),
     )
     .unwrap();
@@ -766,6 +772,7 @@ async fn optional_processing_llm_only_skips_new_audio_and_processes_saved_transc
         llm_key: "fixture-key".into(),
         asr_ca_pem: None,
         llm_ca_pem: None,
+        ..Models::default()
     }))
     .await;
     let audio = Uuid::from_u128(1);
@@ -807,4 +814,157 @@ async fn optional_processing_llm_only_skips_new_audio_and_processes_saved_transc
         1
     );
     model_server.abort();
+}
+
+#[tokio::test]
+async fn v2_structured_task_retains_transcript_and_does_not_overwrite_existing_task() {
+    let router=Router::new()
+        .route("/v1/transcribe",post(||async{Json(json!({"text":"исходная надиктованная задача"}))}))
+        .route("/v2/process",post(|Json(value):Json<Value>|async move {
+            assert_eq!(value["mode"],"task");
+            Uuid::parse_str(value["recording_id"].as_str().unwrap()).unwrap();
+            Uuid::parse_str(value["request_id"].as_str().unwrap()).unwrap();
+            assert_eq!(value["text"],"исходная надиктованная задача");
+            Json(json!({"mode":"task","title":"Название задачи","description":"Структурированное описание.\nВторая строка.","model":"phi4","prompt_version":"sha256:test","mock":false}))
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let h = harness(Some(Models {
+        asr_url: url.clone(),
+        asr_key: "key".into(),
+        llm_url: url,
+        llm_key: "key".into(),
+        llm_protocol: "v2".into(),
+        shared_gpu: true,
+        ..Models::default()
+    }))
+    .await;
+    let id = Uuid::new_v4();
+    assert_eq!(upload(&h, id, "task", b"synthetic mp3").await.status(), 201);
+    assert!(worker::run_once(h.state.clone()).await.unwrap());
+    // Fail the final write after task/order insertion: the whole publication rolls back.
+    h.state.lock().unwrap().execute_batch("CREATE TRIGGER reject_ready BEFORE UPDATE OF state ON recordings WHEN NEW.state='ready' BEGIN SELECT RAISE(ABORT,'synthetic storage failure'); END;").unwrap();
+    assert!(worker::run_once(h.state.clone()).await.unwrap());
+    {
+        let db = h.state.lock().unwrap();
+        let retained = store::recording(&db, &id.to_string()).unwrap().unwrap();
+        assert_eq!(retained["state"], "transcribed");
+        assert!(retained["result_title"].is_null());
+        assert_eq!(
+            store::records(&db)
+                .unwrap()
+                .iter()
+                .filter(|r| r.kind == "task")
+                .count(),
+            0
+        );
+        assert!(
+            store::record(&db, "order", &h.project.to_string())
+                .unwrap()
+                .is_none()
+        );
+        db.execute_batch("DROP TRIGGER reject_ready; UPDATE recordings SET next_attempt=0;")
+            .unwrap();
+    }
+    assert!(!worker::run_once(h.state.clone()).await.unwrap()); // close failed finite round
+    assert!(worker::run_once(h.state.clone()).await.unwrap());
+    let result = store::recording(&h.state.lock().unwrap(), &id.to_string())
+        .unwrap()
+        .unwrap();
+    assert_eq!(result["state"], "ready");
+    assert_eq!(result["transcript"], "исходная надиктованная задача");
+    assert_eq!(result["result_title"], "Название задачи");
+    assert_eq!(result["result_description"], result["result_text"]);
+    assert_eq!(result["result_model"], "phi4");
+    assert_eq!(result["result_prompt_version"], "sha256:test");
+    let key = format!("{}/{}", h.project, result["task_id"].as_str().unwrap());
+    {
+        let db = h.state.lock().unwrap();
+        let mut task = store::record(&db, "task", &key).unwrap().unwrap().value;
+        assert_eq!(task["title"], result["result_title"]);
+        assert_eq!(task["description"], result["result_description"]);
+        task["description"] = json!("User edit after publication");
+        store::put(&db, "task", &key, &task).unwrap();
+        // Replayed processing after publication must preserve user edits and ordering.
+        db.execute(
+            "UPDATE recordings SET state='transcribed',stage='llm' WHERE id=?1",
+            [id.to_string()],
+        )
+        .unwrap();
+    }
+    assert!(!worker::run_once(h.state.clone()).await.unwrap()); // close previous finite round
+    assert!(worker::run_once(h.state.clone()).await.unwrap());
+    let db = h.state.lock().unwrap();
+    assert_eq!(
+        store::record(&db, "task", &key).unwrap().unwrap().value["description"],
+        "User edit after publication"
+    );
+    assert_eq!(
+        store::records(&db)
+            .unwrap()
+            .iter()
+            .filter(|r| r.kind == "task")
+            .count(),
+        1
+    );
+    assert_eq!(
+        store::record(&db, "order", &h.project.to_string())
+            .unwrap()
+            .unwrap()
+            .value["ids"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn v2_invalid_outputs_retry_without_publishing_or_losing_transcript() {
+    for payload in [
+        json!({"mode":"task","title":"x".repeat(301),"description":"body","model":"phi4","prompt_version":"p","mock":false}),
+        json!({"mode":"task","title":"title","description":"x".repeat(65537),"model":"phi4","prompt_version":"p","mock":false}),
+        json!({"mode":"task","title":"title","description":"body","model":"phi4","prompt_version":"p","mock":true}),
+        json!({"padding":"x".repeat(524289)}),
+    ] {
+        let router = Router::new().route(
+            "/v2/process",
+            post(move || {
+                let payload = payload.clone();
+                async move { Json(payload) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let h = harness(Some(Models {
+            llm_url: url,
+            llm_key: "key".into(),
+            llm_protocol: "v2".into(),
+            ..Models::default()
+        }))
+        .await;
+        let id = Uuid::new_v4();
+        assert_eq!(upload(&h, id, "task", b"synthetic mp3").await.status(), 201);
+        h.state.lock().unwrap().execute("UPDATE recordings SET state='transcribed',stage='llm',transcript='original' WHERE id=?1",[id.to_string()]).unwrap();
+        assert!(worker::run_once(h.state.clone()).await.unwrap());
+        let db = h.state.lock().unwrap();
+        let record = store::recording(&db, &id.to_string()).unwrap().unwrap();
+        assert_eq!(record["state"], "transcribed");
+        assert_eq!(record["transcript"], "original");
+        assert_eq!(record["error"]["code"], "INVALID_MODEL_OUTPUT");
+        assert_eq!(record["error"]["retryable"], true);
+        assert!(record["result_title"].is_null());
+        assert_eq!(
+            store::records(&db)
+                .unwrap()
+                .iter()
+                .filter(|r| r.kind == "task")
+                .count(),
+            0
+        );
+        server.abort();
+    }
 }

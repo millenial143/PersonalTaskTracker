@@ -3,6 +3,11 @@ import importlib.util
 from pathlib import Path
 import shutil
 import wave
+import sys
+sys.path.insert(0, str(Path(__file__).parent))
+import worker
+import numpy as np
+worker.np = np
 
 from fastapi.testclient import TestClient
 import pytest
@@ -18,7 +23,8 @@ def isolated_selection(monkeypatch):
     monkeypatch.setenv("PTS_ASR_MODEL", "medium")
     monkeypatch.setattr(app, "ENGINE", "openai")
     monkeypatch.setattr(app, "MODEL_NAME", "medium")
-    monkeypatch.setattr(app, "MODEL", None)
+    monkeypatch.setattr(worker, "MODEL", None)
+    monkeypatch.setattr(app, "RUNTIME", None)
 
 
 def test_auth_type_empty_and_upload_limit(monkeypatch):
@@ -39,21 +45,21 @@ def test_decode_rejects_bad_audio_and_duration_before_model(tmp_path, monkeypatc
     source = tmp_path / "input.mp3"
     source.write_bytes(b"not audio")
     with pytest.raises(ValueError):
-        app.decode_and_transcribe(source, tmp_path / "invalid.f32")
-    monkeypatch.setattr(app, "MAX_SECONDS", 1)
+        worker.decode_and_transcribe(source, tmp_path / "invalid.f32")
+    monkeypatch.setattr(worker, "MAX_SECONDS", 1)
     with wave.open(str(source), "wb") as stream:
         stream.setnchannels(1)
         stream.setsampwidth(2)
         stream.setframerate(16000)
         stream.writeframes(b"\0\0" * 32000)
     with pytest.raises(ValueError, match="longer"):
-        app.decode_and_transcribe(source, tmp_path / "long.f32")
+        worker.decode_and_transcribe(source, tmp_path / "long.f32")
     assert (tmp_path / "long.f32").stat().st_size <= 2 * 16000 * 4
 
 
 @pytest.mark.parametrize("engine", ["openai", "faster"])
 @pytest.mark.parametrize("model_name", ["tiny", "base", "small", "medium", "large-v3"])
-def test_startup_requires_cuda_and_uses_selected_engine_model_cache(monkeypatch, tmp_path, capsys, engine, model_name):
+def test_worker_requires_cuda_and_uses_selected_engine_model_cache(monkeypatch, tmp_path, capsys, engine, model_name):
     import sys
     from types import SimpleNamespace
     from unittest.mock import Mock
@@ -67,20 +73,16 @@ def test_startup_requires_cuda_and_uses_selected_engine_model_cache(monkeypatch,
     monkeypatch.setitem(sys.modules, "faster_whisper", SimpleNamespace(WhisperModel=faster))
     monkeypatch.setitem(sys.modules, "ctranslate2", SimpleNamespace(get_cuda_device_count=lambda: 1, get_supported_compute_types=lambda _device: {"float16"}))
     with pytest.raises(RuntimeError, match="CUDA GPU is required"):
-        with TestClient(app.app):
-            pass
+        worker.load_model()
     official.assert_not_called(); faster.assert_not_called()
-    assert '"error_code": "CUDA_UNAVAILABLE"' in capsys.readouterr().err
     monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: True)))
-    with TestClient(app.app) as client:
-        if engine == "openai":
-            official.assert_called_once_with(model_name, device="cuda", download_root=str(tmp_path / "openai"))
-            faster.assert_not_called()
-        else:
-            faster.assert_called_once_with(model_name, device="cuda", compute_type="float16", download_root=str(tmp_path / "faster"))
-            official.assert_not_called()
-        assert client.get("/health").json() == {"status": "ok", "model": model_name, "engine": engine, "device": "cuda"}
-    assert app.MODEL is None
+    worker.load_model()
+    if engine == "openai":
+        official.assert_called_once_with(model_name, device="cuda", download_root=str(tmp_path / "openai"))
+        faster.assert_not_called()
+    else:
+        faster.assert_called_once_with(model_name, device="cuda", compute_type="float16", download_root=str(tmp_path / "faster"))
+        official.assert_not_called()
 
 
 @pytest.mark.parametrize("name,value", [("PTS_ASR_ENGINE", "cpu"), ("PTS_ASR_ENGINE", ""), ("PTS_ASR_MODEL", "../../checkpoint"), ("PTS_ASR_MODEL", "turbo"), ("PTS_ASR_MODEL", "")])
@@ -90,7 +92,7 @@ def test_invalid_engine_and_model_fail_before_loading(monkeypatch, name, value):
     with pytest.raises(RuntimeError, match=name):
         with TestClient(app.app):
             pass
-    assert app.MODEL is None
+    assert worker.MODEL is None
 
 
 @pytest.mark.parametrize("device_count,compute_types", [(0, {"float16"}), (1, {"float32"})])
@@ -105,8 +107,7 @@ def test_faster_rejects_missing_cuda_or_float16_without_fallback(monkeypatch, de
     monkeypatch.setitem(sys.modules, "faster_whisper", SimpleNamespace(WhisperModel=load))
     monkeypatch.setitem(sys.modules, "ctranslate2", SimpleNamespace(get_cuda_device_count=lambda: device_count, get_supported_compute_types=lambda _device: compute_types))
     with pytest.raises(RuntimeError, match="CTranslate2 CUDA float16 support"):
-        with TestClient(app.app):
-            pass
+        worker.load_model()
     load.assert_not_called()
 
 
@@ -128,10 +129,10 @@ def test_selected_model_receives_bounded_float_audio_and_cuda_options(tmp_path, 
         yield SimpleNamespace(text="  Проверка ")
         yield SimpleNamespace(text=" GPU  ")
     transcribe = Mock(return_value={"text": "  Проверка GPU  "} if engine == "openai" else (segments(), None))
-    monkeypatch.setattr(app, "ENGINE", engine)
-    monkeypatch.setattr(app, "MODEL_NAME", "small")
-    monkeypatch.setattr(app, "MODEL", SimpleNamespace(transcribe=transcribe))
-    result = app.decode_and_transcribe(source, tmp_path / "audio.f32")
+    monkeypatch.setattr(worker, "ENGINE", engine)
+    monkeypatch.setattr(worker, "MODEL_NAME", "small")
+    monkeypatch.setattr(worker, "MODEL", SimpleNamespace(transcribe=transcribe))
+    result = worker.decode_and_transcribe(source, tmp_path / "audio.f32")
     audio = transcribe.call_args.args[0]
     assert audio.dtype == np.float32 and len(audio) == 16000
     options = {"language": "ru", "task": "transcribe", "beam_size": 3, "temperature": 0.0, "condition_on_previous_text": False}
@@ -144,14 +145,15 @@ def test_selected_model_receives_bounded_float_audio_and_cuda_options(tmp_path, 
     oversized = "я" * (3 * 1024 * 1024)
     transcribe.return_value = {"text": oversized} if engine == "openai" else (iter([SimpleNamespace(text=oversized)]), None)
     with pytest.raises(ValueError, match="Transcript too large"):
-        app.decode_and_transcribe(source, tmp_path / "large.f32")
+        worker.decode_and_transcribe(source, tmp_path / "large.f32")
 
 
 def test_failed_inference_is_retryable_and_logs_no_payload(monkeypatch, capsys):
     monkeypatch.setenv("PTS_ASR_KEY", "isolated-test-key")
-    def fail(_source, _output):
+    async def fail(_source, _output):
         raise RuntimeError("secret traceback transcript payload")
-    monkeypatch.setattr(app, "decode_and_transcribe", fail)
+    from types import SimpleNamespace
+    monkeypatch.setattr(app, "RUNTIME", SimpleNamespace(transcribe=fail))
     client = TestClient(app.app)
     result = client.post("/v1/transcribe", content=b"private audio payload", headers={"Authorization": "Bearer isolated-test-key", "Content-Type": "audio/mpeg"})
     assert result.status_code == 503
@@ -174,7 +176,10 @@ def test_concurrent_request_is_busy_and_cancellation_keeps_gpu_lock(monkeypatch)
         assert release.wait(5)
         assert source.exists()  # A cancelled request must retain its temp files.
         return {"text": "test", "language": "ru", "model": "medium", "duration_seconds": 1}
-    monkeypatch.setattr(app, "decode_and_transcribe", inference)
+    from types import SimpleNamespace
+    async def run(source, output):
+        return await asyncio.to_thread(inference, source, output)
+    monkeypatch.setattr(app, "RUNTIME", SimpleNamespace(transcribe=run))
     def request():
         async def receive():
             return {"type": "http.request", "body": b"fixture", "more_body": False}
@@ -187,6 +192,8 @@ def test_concurrent_request_is_busy_and_cancellation_keeps_gpu_lock(monkeypatch)
             assert (await app.transcribe(request())).status_code == 503
             first.cancel()
             await asyncio.sleep(0)
+            first.cancel()
+            await asyncio.sleep(0)
             assert app.LOCK.locked()
             assert (await app.transcribe(request())).status_code == 503
         finally:
@@ -195,3 +202,12 @@ def test_concurrent_request_is_busy_and_cancellation_keeps_gpu_lock(monkeypatch)
             await first
         assert not app.LOCK.locked()
     asyncio.run(scenario())
+
+
+def test_health_is_ready_without_importing_cuda_or_loading_model(monkeypatch):
+    monkeypatch.setenv("PTS_ASR_KEY", "isolated-test-key")
+    monkeypatch.setenv("PTS_GPU_MODE", "dedicated")
+    with TestClient(app.app) as client:
+        data = client.get("/health").json()
+        assert data["status"] == "ok" and data["model_state"] == "unloaded"
+        assert app.RUNTIME.process is None

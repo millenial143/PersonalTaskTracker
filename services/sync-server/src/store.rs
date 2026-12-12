@@ -65,6 +65,30 @@ pub fn open(root: PathBuf, models: Option<Models>) -> Result<Shared> {
       CREATE TABLE IF NOT EXISTS recordings(id TEXT PRIMARY KEY,kind TEXT NOT NULL,project_id TEXT,created_at TEXT NOT NULL,audio_sha256 TEXT NOT NULL,audio_bytes INTEGER NOT NULL,state TEXT NOT NULL,stage TEXT NOT NULL,transcript TEXT,result_text TEXT,task_id TEXT,attempts INTEGER NOT NULL DEFAULT 0,next_attempt INTEGER NOT NULL DEFAULT 0,error TEXT);
       CREATE TABLE IF NOT EXISTS diary_files(id TEXT PRIMARY KEY,recording_id TEXT NOT NULL,kind TEXT NOT NULL,name TEXT NOT NULL,revision INTEGER NOT NULL,text TEXT NOT NULL,deleted INTEGER NOT NULL,updated_at TEXT NOT NULL,UNIQUE(recording_id,kind));
       CREATE TABLE IF NOT EXISTS diary_versions(file_id TEXT NOT NULL,revision INTEGER NOT NULL,text TEXT NOT NULL,name TEXT NOT NULL,deleted INTEGER NOT NULL,PRIMARY KEY(file_id,revision));")?;
+    // Additive migration: preserve every existing recording and legacy result.
+    let migration = conn.unchecked_transaction()?;
+    for column in [
+        "result_title",
+        "result_description",
+        "result_model",
+        "result_prompt_version",
+        "blocked_protocol",
+    ] {
+        let exists: bool = migration
+            .prepare("PRAGMA table_info(recordings)")?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+            .iter()
+            .any(|name| name == column);
+        if !exists {
+            migration.execute(
+                &format!("ALTER TABLE recordings ADD COLUMN {column} TEXT"),
+                [],
+            )?;
+        }
+    }
+    migration.execute_batch("CREATE TABLE IF NOT EXISTS processing_round (id INTEGER PRIMARY KEY CHECK(id=1), round_id TEXT NOT NULL, phase TEXT NOT NULL); CREATE TABLE IF NOT EXISTS processing_batch (recording_id TEXT NOT NULL,stage TEXT NOT NULL,closed INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(recording_id,stage));")?;
+    migration.commit()?;
     conn.execute(
         "INSERT OR IGNORE INTO meta VALUES('server_id',?1)",
         [Uuid::new_v4().to_string()],
@@ -479,7 +503,24 @@ pub fn authenticate(conn: &Connection, token: &str) -> Result<(String, String)> 
 
 pub fn recording(conn: &Connection, id: &str) -> Result<Option<Value>> {
     let row=conn.query_row("SELECT kind,project_id,created_at,audio_sha256,audio_bytes,state,transcript,result_text,task_id,error FROM recordings WHERE id=?1",[id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,i64>(4)? as u64,r.get::<_,String>(5)?,r.get::<_,Option<String>>(6)?,r.get::<_,Option<String>>(7)?,r.get::<_,Option<String>>(8)?,r.get::<_,Option<String>>(9)?))).optional()?;
-    row.map(|(kind,project,created,sha,bytes,state,transcript,result_text,task_id,error)|Ok(json!({"id":id,"kind":kind,"project_id":project,"created_at":created,"audio_sha256":sha,"audio_bytes":bytes,"state":state,"transcript":transcript,"result_text":result_text,"task_id":if state=="ready"{task_id}else{None},"error":error.map(|s|serde_json::from_str::<Value>(&s)).transpose()?}))).transpose()
+    let result = row.map(|(kind,project,created,sha,bytes,state,transcript,result_text,task_id,error)|Ok::<Value,Error>(json!({"id":id,"kind":kind,"project_id":project,"created_at":created,"audio_sha256":sha,"audio_bytes":bytes,"state":state,"transcript":transcript,"result_text":result_text,"task_id":if state=="ready"{task_id}else{None},"error":error.map(|s|serde_json::from_str::<Value>(&s)).transpose()?}))).transpose()?;
+    if let Some(mut value) = result {
+        let fields = conn.query_row("SELECT result_title,result_description,result_model,result_prompt_version FROM recordings WHERE id=?1", [id], |r| Ok([r.get::<_,Option<String>>(0)?,r.get(1)?,r.get(2)?,r.get(3)?]))?;
+        for (name, field) in [
+            "result_title",
+            "result_description",
+            "result_model",
+            "result_prompt_version",
+        ]
+        .into_iter()
+        .zip(fields)
+        {
+            value[name] = json!(field);
+        }
+        Ok(Some(value))
+    } else {
+        Ok(None)
+    }
 }
 pub fn atomic_file(path: &Path, data: &[u8]) -> Result<()> {
     if path.exists() && fs::symlink_metadata(path)?.file_type().is_symlink() {
@@ -629,6 +670,23 @@ pub fn file_identity(text: &str, id: &str) -> bool {
 #[cfg(test)]
 mod compatibility_tests {
     use super::*;
+
+    #[test]
+    fn legacy_recording_migration_preserves_data_and_is_repeatable() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = Connection::open(dir.path().join("sync.sqlite3")).unwrap();
+        conn.execute_batch("CREATE TABLE recordings(id TEXT PRIMARY KEY,kind TEXT NOT NULL,project_id TEXT,created_at TEXT NOT NULL,audio_sha256 TEXT NOT NULL,audio_bytes INTEGER NOT NULL,state TEXT NOT NULL,stage TEXT NOT NULL,transcript TEXT,result_text TEXT,task_id TEXT,attempts INTEGER NOT NULL DEFAULT 0,next_attempt INTEGER NOT NULL DEFAULT 0,error TEXT); INSERT INTO recordings(id,kind,created_at,audio_sha256,audio_bytes,state,stage,transcript,result_text) VALUES('legacy','diary','2026-01-01T00:00:00Z','hash',1,'ready','done','original','processed');").unwrap();
+        drop(conn);
+        for _ in 0..2 {
+            let state = State::open(dir.path().into(), None).unwrap();
+            let value = recording(&state.lock().unwrap(), "legacy")
+                .unwrap()
+                .unwrap();
+            assert_eq!(value["transcript"], "original");
+            assert_eq!(value["result_text"], "processed");
+            assert!(value["result_title"].is_null());
+        }
+    }
 
     #[test]
     fn diary_identity_accepts_legacy_header_without_changing_id() {

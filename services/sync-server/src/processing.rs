@@ -138,10 +138,35 @@ fn configuration(read: impl Fn(&str) -> Option<String>) -> Configuration {
         get("PTS_LLM_KEY"),
         "PTS_LLM_CA_FILE",
     );
+    let protocol = get("PTS_LLM_PROTOCOL");
+    let protocol = if protocol.is_empty() {
+        "legacy_v1".to_owned()
+    } else {
+        protocol
+    };
+    let timeout = get("PTS_LLM_TIMEOUT_SECONDS");
+    let timeout = if timeout.is_empty() {
+        Some(1800)
+    } else {
+        timeout.parse::<u64>().ok().filter(|v| *v > 0)
+    };
+    let gpu_mode = get("PTS_GPU_MODE");
+    let valid = matches!(protocol.as_str(), "legacy_v1" | "v2")
+        && timeout.is_some()
+        && matches!(gpu_mode.as_str(), "" | "dedicated" | "shared");
+    let (llm_url, llm_key) = if valid {
+        (llm_url, llm_key)
+    } else {
+        warnings.push(warning("llm", "INVALID_PROTOCOL_SETTINGS"));
+        (String::new(), String::new())
+    };
     let models = if asr_url.is_empty() && llm_url.is_empty() {
         None
     } else {
         Some(Models {
+            llm_protocol: protocol,
+            llm_timeout_seconds: timeout.unwrap_or(1800),
+            shared_gpu: gpu_mode == "shared",
             asr_url,
             asr_key,
             llm_url,
@@ -150,6 +175,12 @@ fn configuration(read: impl Fn(&str) -> Option<String>) -> Configuration {
             llm_ca_pem,
         })
     };
+    if models
+        .as_ref()
+        .is_some_and(|m| m.llm_enabled() && m.llm_protocol == "v2")
+    {
+        warnings.push(json!({"timestamp":now(),"level":"warning","event":"processing_mode_disabled","stage":"llm","mode":"diary","code":"MODE_NOT_SUPPORTED","message":"V2 diary processing is not enabled; transcripts are retained without attempts."}));
+    }
     Configuration { models, warnings }
 }
 
@@ -169,6 +200,46 @@ mod tests {
     fn config(values: &[(&str, &str)]) -> Configuration {
         let map: HashMap<_, _> = values.iter().copied().collect();
         configuration(|name| map.get(name).map(|value| (*value).to_owned()))
+    }
+
+    #[test]
+    fn explicit_v2_settings_and_legacy_defaults_are_validated() {
+        let base = [
+            ("PTS_ASR_URL", "https://asr.example"),
+            ("PTS_ASR_KEY", "key"),
+            ("PTS_LLM_URL", "https://llm.example"),
+            ("PTS_LLM_KEY", "key"),
+        ];
+        let legacy = config(&base).models.unwrap();
+        assert_eq!(legacy.llm_protocol, "legacy_v1");
+        assert_eq!(legacy.llm_timeout_seconds, 1800);
+        assert!(!legacy.shared_gpu);
+        let mut settings = base.to_vec();
+        settings.extend([
+            ("PTS_LLM_PROTOCOL", "v2"),
+            ("PTS_LLM_TIMEOUT_SECONDS", "1900"),
+            ("PTS_GPU_MODE", "shared"),
+        ]);
+        let v2 = config(&settings).models.unwrap();
+        assert_eq!(v2.llm_protocol, "v2");
+        assert_eq!(v2.llm_timeout_seconds, 1900);
+        assert!(v2.shared_gpu);
+        for (key, value) in [
+            ("PTS_LLM_PROTOCOL", "auto"),
+            ("PTS_LLM_TIMEOUT_SECONDS", "0"),
+            ("PTS_GPU_MODE", "unknown"),
+        ] {
+            let mut invalid = base.to_vec();
+            invalid.push((key, value));
+            let result = config(&invalid);
+            let models = result.models.unwrap();
+            assert!(models.asr_enabled());
+            assert!(!models.llm_enabled());
+            assert_eq!(
+                result.warnings.last().unwrap()["code"],
+                "INVALID_PROTOCOL_SETTINGS"
+            );
+        }
     }
 
     #[test]
