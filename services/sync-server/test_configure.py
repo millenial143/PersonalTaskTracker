@@ -105,6 +105,90 @@ class ConfigureTests(unittest.TestCase):
         publish.assert_called_once()
         self.assertFalse((self.root / "runtime.env").exists())
 
+    def processor_fixture(self):
+        folder = self.root / "processor"
+        folder.mkdir()
+        (folder / "Dockerfile").touch()
+
+    def test_processor_compose_separates_credentials_trust_and_preserves_auth(self):
+        self.processor_fixture()
+        ca = self.ca_file("gateway.crt")
+        args = dict(llm_url="https://gateway.example:18002", llm_protocol="processor", llm_ca=ca, gpu_mode="shared")
+        with patch.dict(os.environ, {"PTS_LLM_KEY": "gateway-secret"}, clear=True):
+            output = self.generate(self.args(**args))
+        compose = json.loads((self.root / "compose.yaml").read_text())
+        sync = compose["services"]["sync"]
+        processor = compose["services"]["processor"]
+        runtime = dict(line.split("=", 1) for line in (self.root / "runtime.env").read_text().splitlines())
+        settings = dict(line.split("=", 1) for line in (self.root / "processor.env").read_text().splitlines())
+        key = runtime["PTS_PROCESSOR_KEY"]
+        self.assertGreaterEqual(len(key), 32)
+        self.assertEqual(settings["PTS_PROCESSOR_KEY"], key)
+        self.assertEqual(runtime["PTS_PROCESSOR_URL"], "http://processor:8000")
+        self.assertEqual(runtime["PTS_LLM_URL"], "")
+        self.assertEqual(runtime["PTS_LLM_KEY"], "")
+        self.assertEqual(runtime["PTS_LLM_CA_FILE"], "")
+        self.assertEqual(runtime["PTS_PROCESSING_ALLOW_HTTP"], "false")
+        self.assertEqual(settings["PTS_LLM_GATEWAY_URL"], args["llm_url"])
+        self.assertEqual(settings["PTS_LLM_GATEWAY_KEY"], "gateway-secret")
+        self.assertEqual(settings["PTS_LLM_GATEWAY_CA_FILE"], "/config/llm-ca.pem")
+        self.assertEqual(settings["PTS_LLM_GATEWAY_ALLOW_HTTP"], "false")
+        self.assertEqual(settings["PTS_PROCESSOR_TIMEOUT_SECONDS"], "1770")
+        self.assertNotIn("./llm-ca.pem:/config/llm-ca.pem:ro", sync["volumes"])
+        self.assertIn("./llm-ca.pem:/config/llm-ca.pem:ro", processor["volumes"])
+        self.assertIn("./processor/prompts:/app/prompts:ro", processor["volumes"])
+        self.assertEqual(processor["build"]["context"], "./processor")
+        self.assertNotIn("ports", processor)
+        self.assertNotIn("depends_on", sync)
+        self.assertNotIn("devices", processor)
+        self.assertFalse(any("/data" in mount or "gpu" in mount for mount in processor["volumes"]))
+        self.assertEqual(processor["stop_grace_period"], "40s")
+        self.assertNotIn(key, output)
+        self.assertNotIn("gateway-secret", output)
+        with patch.dict(os.environ, {"PTS_LLM_KEY": "replacement-gateway-key"}, clear=True), patch("builtins.input", return_value="y"):
+            self.generate(self.args(project=None, **args))
+        regenerated = dict(line.split("=", 1) for line in (self.root / "runtime.env").read_text().splitlines())
+        self.assertEqual(regenerated["PTS_PROCESSOR_KEY"], key)
+        self.assertEqual(json.loads((self.root / "compose.yaml").read_text())["name"], "pts-sync-test")
+
+    def test_processor_requires_source_and_explicit_remote_http(self):
+        with patch.dict(os.environ, {"PTS_LLM_KEY": "key"}, clear=True), self.assertRaisesRegex(ValueError, "processor/Dockerfile"):
+            self.generate(self.args(llm_protocol="processor", llm_url="https://gateway.example"))
+        self.processor_fixture()
+        for url in ("", "http://127.0.0.1:8000", "https://gateway.example/path"):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                self.generate(self.args(llm_protocol="processor", llm_url=url))
+        self.assertFalse((self.root / "runtime.env").exists())
+        with patch.dict(os.environ, {"PTS_LLM_KEY": "key"}, clear=True):
+            self.generate(self.args(llm_protocol="processor", llm_url="http://gateway:8000", allow_processing_http=True))
+        self.assertIn("PTS_LLM_GATEWAY_ALLOW_HTTP=true\n", (self.root / "processor.env").read_text())
+
+    def test_processor_regeneration_failure_rolls_back_both_env_files(self):
+        self.processor_fixture()
+        args = self.args(llm_protocol="processor", llm_url="https://gateway.example")
+        with patch.dict(os.environ, {"PTS_LLM_KEY": "key"}, clear=True):
+            self.generate(args)
+            before = {p.name: p.read_bytes() for p in self.root.iterdir() if p.is_file()}
+            original = CONFIGURE.os.replace
+            def fail_processor(source, destination):
+                if Path(destination) == self.root / "processor.env" and Path(source).parent.name.startswith(".configure-"):
+                    raise OSError("simulated processor publication failure")
+                return original(source, destination)
+            with patch("builtins.input", return_value="y"), patch.object(CONFIGURE.os, "replace", side_effect=fail_processor), self.assertRaises(OSError):
+                self.generate(args)
+        self.assertEqual({p.name: p.read_bytes() for p in self.root.iterdir() if p.is_file()}, before)
+
+    def test_processor_to_legacy_does_not_mount_or_run_processor(self):
+        self.processor_fixture()
+        with patch.dict(os.environ, {"PTS_LLM_KEY": "key"}, clear=True):
+            self.generate(self.args(llm_protocol="processor", llm_url="https://gateway.example"))
+            old = (self.root / "processor.env").read_bytes()
+            with patch("builtins.input", return_value="y"):
+                self.generate(self.args(llm_protocol="legacy_v1", llm_url="https://legacy.example"))
+        self.assertNotIn("processor", json.loads((self.root / "compose.yaml").read_text())["services"])
+        self.assertEqual((self.root / "processor.env").read_bytes(), old)
+        self.assertNotIn("processor.env", (self.root / "compose.yaml").read_text())
+
     def test_cli_defaults_to_https_port_18000(self):
         script = self.root / "configure.py"
         shutil.copyfile(Path(__file__).with_name("configure.py"), script)

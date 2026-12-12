@@ -39,7 +39,7 @@ docker compose up -d --build
 
 | Поле | Смысл |
 |---|---|
-| `service` | `whisper` или `llm` |
+| `service` | `whisper`, `llm` (старые прямые API) или `processor` (внутренний Python-сервис) |
 | `method`, `route` | `POST` и `/v1/transcribe` либо `/v1/process` |
 | `recording_id`, `stage` | UUID записи и этап `asr`/`llm` |
 | `attempt` | Номер попытки текущего этапа, включая успешную |
@@ -85,3 +85,12 @@ docker compose up -d --build
 Журнал не содержит ключей, заголовков авторизации, query-параметров, сырых URL, IP/заголовков клиента, тела MP3, расшифровок, текста задач/дневника и сырых ответов моделей. Для маршрутов выводятся шаблоны, а не произвольный путь запроса. Для связи событий достаточно UUID запроса и записи.
 
 Хранение и ротацию stdout/stderr определяет конфигурация Docker. Для просмотра логов ключ устройства не нужен, но доступ к Docker-хосту позволяет видеть технические идентификаторы операций.
+
+В режиме `PTS_LLM_PROTOCOL=processor` Rust логирует запрос `/v2/process` как
+`service=processor`. Последующий запрос к удалённому `/v1/generate` виден в
+`docker compose logs processor`; оба используют переданный `request_id` и
+`recording_id`. CA gateway находится в processor и задаётся
+`PTS_LLM_GATEWAY_CA_FILE` из `processor.env`, а не `PTS_LLM_CA_FILE` Rust.
+`LLM_GATEWAY_UNAVAILABLE`, `INVALID_GATEWAY_RESPONSE`, `PROCESSOR_UNAVAILABLE`,
+`GPU_STATE_INVALID` и `GPU_RECOVERY_REQUIRED` сохраняются как коды временных ошибок.
+После смены gateway URL/ключа/CA пересоздайте processor вместе с sync.

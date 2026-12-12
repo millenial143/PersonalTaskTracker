@@ -1,6 +1,5 @@
 from dataclasses import dataclass
 import os
-from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -18,7 +17,6 @@ class Settings:
     gpu_wait: float = 30
     idle: float = 10
     watchdog: float = 60
-    prompt_path: str = str(Path(__file__).parent / "prompts/task.txt")
 
     def __post_init__(self):
         if not self.key or any(c.isspace() for c in self.key):
@@ -40,7 +38,7 @@ class Settings:
             "deadline": ("PTS_LLM_TIMEOUT_SECONDS", float),
             "cleanup_timeout": ("PTS_LLM_CLEANUP_SECONDS", float),
             "gpu_wait": ("PTS_GPU_WAIT_SECONDS", float), "idle": ("PTS_LLM_IDLE_SECONDS", float),
-            "watchdog": ("PTS_LLM_WATCHDOG_SECONDS", float), "prompt_path": ("PTS_LLM_PROMPT_FILE", str),
+            "watchdog": ("PTS_LLM_WATCHDOG_SECONDS", float),
         }
         values = {field: convert(os.environ[name]) for field, (name, convert) in mapping.items() if name in os.environ}
         values.setdefault("key", "")

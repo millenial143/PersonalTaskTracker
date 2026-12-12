@@ -26,7 +26,7 @@ fn close_participant(db: &rusqlite::Connection, job: &Job) -> Result<()> {
 fn claim_models(state: &State, models: &Models) -> Result<Option<Job>> {
     let mut db = state.lock()?;
     let tx = db.transaction()?;
-    let eligible = "state IN ('accepted','transcribed') AND next_attempt<=?1 AND ((stage='asr' AND ?2) OR (stage='llm' AND ?3 AND (?4!='v2' OR kind='task') AND (blocked_protocol IS NULL OR blocked_protocol!=?4)))";
+    let eligible = "state IN ('accepted','transcribed') AND next_attempt<=?1 AND ((stage='asr' AND ?2) OR (stage='llm' AND ?3 AND (?4 NOT IN ('v2','processor') OR kind='task') AND (blocked_protocol IS NULL OR blocked_protocol!=?4)))";
     let args = params![
         chrono::Utc::now().timestamp(),
         models.asr_enabled(),
@@ -258,12 +258,19 @@ impl ModelRequestLog {
         )
     }
     fn new_route(job: &Job, route: &'static str) -> Self {
+        Self::new_route_service(
+            job,
+            route,
+            if job.stage == "asr" { "whisper" } else { "llm" },
+        )
+    }
+    fn new_route_service(job: &Job, route: &'static str, service: &'static str) -> Self {
         let asr = job.stage == "asr";
         let log = Self {
             request_id: uuid::Uuid::new_v4(),
             recording_id: job.id.clone(),
             stage: if asr { "asr" } else { "llm" },
-            service: if asr { "whisper" } else { "llm" },
+            service,
             route,
             attempt: job.attempts.max(0).saturating_add(1),
             started: Instant::now(),
@@ -499,7 +506,15 @@ async fn task_request(
     job: &Job,
     text: &str,
 ) -> Result<TaskResult> {
-    let mut log = ModelRequestLog::new_route(job, "/v2/process");
+    let mut log = ModelRequestLog::new_route_service(
+        job,
+        "/v2/process",
+        if models.llm_protocol == "processor" {
+            "processor"
+        } else {
+            "llm"
+        },
+    );
     let result = async {
         let response = client.post(format!("{}/v2/process",models.llm_url.trim_end_matches('/')))
             .bearer_auth(&models.llm_key).timeout(Duration::from_secs(models.llm_timeout_seconds))
@@ -515,7 +530,7 @@ async fn task_request(
         if !status.is_success() {
             let code = match value["error"]["code"].as_str().unwrap_or("") {
                 "UNAUTHORIZED"=>"UNAUTHORIZED", "INVALID_REQUEST"=>"INVALID_REQUEST", "TEXT_TOO_LARGE"=>"TEXT_TOO_LARGE", "CONTEXT_LIMIT"=>"CONTEXT_LIMIT", "MODE_NOT_SUPPORTED"=>"MODE_NOT_SUPPORTED",
-                "GPU_BUSY"=>"GPU_BUSY", "SERVICE_BUSY"=>"SERVICE_BUSY", "OLLAMA_UNAVAILABLE"=>"OLLAMA_UNAVAILABLE", "MODEL_OOM"=>"MODEL_OOM", "MODEL_TIMEOUT"=>"MODEL_TIMEOUT", "MODEL_NOT_READY"=>"MODEL_NOT_READY", "CONTEXT_CHECK_UNAVAILABLE"=>"CONTEXT_CHECK_UNAVAILABLE", "INVALID_MODEL_OUTPUT"=>"INVALID_MODEL_OUTPUT", _=>"MODEL_ERROR"
+                "LLM_GATEWAY_UNAVAILABLE"=>"LLM_GATEWAY_UNAVAILABLE", "INVALID_GATEWAY_RESPONSE"=>"INVALID_GATEWAY_RESPONSE", "PROCESSOR_UNAVAILABLE"=>"PROCESSOR_UNAVAILABLE", "GPU_STATE_INVALID"=>"GPU_STATE_INVALID", "GPU_RECOVERY_REQUIRED"=>"GPU_RECOVERY_REQUIRED", "GPU_BUSY"=>"GPU_BUSY", "SERVICE_BUSY"=>"SERVICE_BUSY", "OLLAMA_UNAVAILABLE"=>"OLLAMA_UNAVAILABLE", "MODEL_OOM"=>"MODEL_OOM", "MODEL_TIMEOUT"=>"MODEL_TIMEOUT", "MODEL_NOT_READY"=>"MODEL_NOT_READY", "CONTEXT_CHECK_UNAVAILABLE"=>"CONTEXT_CHECK_UNAVAILABLE", "INVALID_MODEL_OUTPUT"=>"INVALID_MODEL_OUTPUT", _=>"MODEL_ERROR"
             };
             let permanent=matches!(code,"UNAUTHORIZED"|"INVALID_REQUEST"|"TEXT_TOO_LARGE"|"CONTEXT_LIMIT"|"MODE_NOT_SUPPORTED") || (code=="MODEL_ERROR" && status.is_client_error() && status!=StatusCode::TOO_MANY_REQUESTS);
             return Err(ResponseFailure {error:Error::new(if permanent {StatusCode::UNPROCESSABLE_ENTITY}else{StatusCode::SERVICE_UNAVAILABLE},code,"Text processing rejected the request"),kind:"http"});
@@ -569,7 +584,7 @@ async fn process(
             "Transcript is saved but exceeds the current LLM/task limit",
         ));
     }
-    let structured = if models.llm_protocol == "v2" {
+    let structured = if models.structured_tasks() {
         Some(task_request(client, models, job, text).await?)
     } else {
         None
@@ -792,55 +807,57 @@ mod tests {
     }
 
     #[test]
-    fn v2_holds_diary_and_unsupported_modes_without_attempts() {
-        let dir = tempfile::tempdir().unwrap();
-        let models = Models {
-            llm_url: "http://llm".into(),
-            llm_key: "key".into(),
-            llm_protocol: "v2".into(),
-            shared_gpu: true,
-            ..Models::default()
-        };
-        let state = State::open(dir.path().into(), Some(models.clone())).unwrap();
-        let diary = insert_job(&state, "llm");
-        assert!(claim_models(&state, &models).unwrap().is_none());
-        let task = insert_job(&state, "llm");
-        state
-            .lock()
-            .unwrap()
-            .execute("UPDATE recordings SET kind='task' WHERE id=?1", [&task])
-            .unwrap();
-        let job = claim_models(&state, &models).unwrap().unwrap();
-        failed(
-            &state,
-            &job,
-            Error::new(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "MODE_NOT_SUPPORTED",
-                "unsupported",
-            ),
-        )
-        .unwrap();
-        assert!(claim_models(&state, &models).unwrap().is_none());
-        assert!(claim_models(&state, &models).unwrap().is_none());
-        for id in [&diary, &task] {
-            let (attempts, status): (i64, String) = state
+    fn structured_protocols_hold_diary_and_unsupported_modes_without_attempts() {
+        for protocol in ["v2", "processor"] {
+            let dir = tempfile::tempdir().unwrap();
+            let models = Models {
+                llm_url: "http://llm".into(),
+                llm_key: "key".into(),
+                llm_protocol: protocol.into(),
+                shared_gpu: true,
+                ..Models::default()
+            };
+            let state = State::open(dir.path().into(), Some(models.clone())).unwrap();
+            let diary = insert_job(&state, "llm");
+            assert!(claim_models(&state, &models).unwrap().is_none());
+            let task = insert_job(&state, "llm");
+            state
                 .lock()
                 .unwrap()
-                .query_row(
-                    "SELECT attempts,state FROM recordings WHERE id=?1",
-                    [id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
+                .execute("UPDATE recordings SET kind='task' WHERE id=?1", [&task])
                 .unwrap();
-            assert_eq!(attempts, 0);
-            assert_eq!(status, "transcribed");
+            let job = claim_models(&state, &models).unwrap().unwrap();
+            failed(
+                &state,
+                &job,
+                Error::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "MODE_NOT_SUPPORTED",
+                    "unsupported",
+                ),
+            )
+            .unwrap();
+            assert!(claim_models(&state, &models).unwrap().is_none());
+            assert!(claim_models(&state, &models).unwrap().is_none());
+            for id in [&diary, &task] {
+                let (attempts, status): (i64, String) = state
+                    .lock()
+                    .unwrap()
+                    .query_row(
+                        "SELECT attempts,state FROM recordings WHERE id=?1",
+                        [id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .unwrap();
+                assert_eq!(attempts, 0);
+                assert_eq!(status, "transcribed");
+            }
+            let legacy = Models {
+                llm_protocol: "legacy_v1".into(),
+                ..models
+            };
+            assert!(claim_models(&state, &legacy).unwrap().is_some());
         }
-        let legacy = Models {
-            llm_protocol: "legacy_v1".into(),
-            ..models
-        };
-        assert!(claim_models(&state, &legacy).unwrap().is_some());
     }
     #[tokio::test]
     async fn tls_clients_trust_only_their_own_service_ca() {

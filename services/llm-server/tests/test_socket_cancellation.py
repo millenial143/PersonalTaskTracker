@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from runner import OllamaRunner
 from settings import Settings
 from lifecycle import Lifecycle
-from contracts import ProcessInput, ServiceError
+from contracts import GenerateInput, ServiceError
 from gpu_state import initialize
 
 pytestmark = pytest.mark.skipif(os.environ.get("PTS_TEST_LOCAL_SOCKETS") != "1", reason="Explicit isolated loopback test")
@@ -65,7 +65,7 @@ def test_actual_socket_closed_before_unload_and_free(tmp_path):
         lifecycle = Lifecycle(settings, runner)
         try:
             await lifecycle.start()
-            payload = ProcessInput(mode="task", text="artificial", recording_id=str(uuid4()), request_id=str(uuid4()))
+            payload = GenerateInput(messages=[{"role":"user","content":"artificial"}], request_id=str(uuid4()))
             with pytest.raises(ServiceError) as error:
                 await lifecycle.process(payload)
             assert error.value.code == "MODEL_TIMEOUT"

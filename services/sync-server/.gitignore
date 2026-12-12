@@ -11,3 +11,5 @@
 
 /asr-ca.pem
 /llm-ca.pem
+
+/processor.env

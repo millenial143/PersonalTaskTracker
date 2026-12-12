@@ -132,17 +132,31 @@ fn configuration(read: impl Fn(&str) -> Option<String>) -> Configuration {
         get("PTS_ASR_KEY"),
         "PTS_ASR_CA_FILE",
     );
-    let (llm_url, llm_key, llm_ca_pem) = stage(
-        "llm",
-        get("PTS_LLM_URL"),
-        get("PTS_LLM_KEY"),
-        "PTS_LLM_CA_FILE",
-    );
     let protocol = get("PTS_LLM_PROTOCOL");
     let protocol = if protocol.is_empty() {
         "legacy_v1".to_owned()
     } else {
         protocol
+    };
+    let (llm_url, llm_key, llm_ca_pem) = if protocol == "processor" {
+        let url = get("PTS_PROCESSOR_URL");
+        // Only the exact private Compose endpoint gets an HTTP exception.
+        // Gateway credentials and CA belong to the Python processor, not Rust.
+        let allowed = url == "http://processor:8000";
+        match endpoint(url, get("PTS_PROCESSOR_KEY"), allowed) {
+            Ok((url, key)) => (url, key, None),
+            Err(code) => {
+                warnings.push(warning("llm", code));
+                (String::new(), String::new(), None)
+            }
+        }
+    } else {
+        stage(
+            "llm",
+            get("PTS_LLM_URL"),
+            get("PTS_LLM_KEY"),
+            "PTS_LLM_CA_FILE",
+        )
     };
     let timeout = get("PTS_LLM_TIMEOUT_SECONDS");
     let timeout = if timeout.is_empty() {
@@ -151,7 +165,7 @@ fn configuration(read: impl Fn(&str) -> Option<String>) -> Configuration {
         timeout.parse::<u64>().ok().filter(|v| *v > 0)
     };
     let gpu_mode = get("PTS_GPU_MODE");
-    let valid = matches!(protocol.as_str(), "legacy_v1" | "v2")
+    let valid = matches!(protocol.as_str(), "legacy_v1" | "v2" | "processor")
         && timeout.is_some()
         && matches!(gpu_mode.as_str(), "" | "dedicated" | "shared");
     let (llm_url, llm_key) = if valid {
@@ -177,9 +191,9 @@ fn configuration(read: impl Fn(&str) -> Option<String>) -> Configuration {
     };
     if models
         .as_ref()
-        .is_some_and(|m| m.llm_enabled() && m.llm_protocol == "v2")
+        .is_some_and(|m| m.llm_enabled() && m.structured_tasks())
     {
-        warnings.push(json!({"timestamp":now(),"level":"warning","event":"processing_mode_disabled","stage":"llm","mode":"diary","code":"MODE_NOT_SUPPORTED","message":"V2 diary processing is not enabled; transcripts are retained without attempts."}));
+        warnings.push(json!({"timestamp":now(),"level":"warning","event":"processing_mode_disabled","stage":"llm","mode":"diary","code":"MODE_NOT_SUPPORTED","message":"Structured diary processing is not enabled; transcripts are retained without attempts."}));
     }
     Configuration { models, warnings }
 }
@@ -200,6 +214,41 @@ mod tests {
     fn config(values: &[(&str, &str)]) -> Configuration {
         let map: HashMap<_, _> = values.iter().copied().collect();
         configuration(|name| map.get(name).map(|value| (*value).to_owned()))
+    }
+
+    #[test]
+    fn processor_endpoint_is_independent_and_http_exception_is_scoped() {
+        let base = [
+            ("PTS_LLM_PROTOCOL", "processor"),
+            ("PTS_PROCESSOR_URL", "http://processor:8000"),
+            ("PTS_PROCESSOR_KEY", "internal-key"),
+            ("PTS_LLM_URL", "https://gateway.example"),
+            ("PTS_LLM_KEY", "remote-secret"),
+            ("PTS_LLM_CA_FILE", "/missing/remote-ca"),
+            ("PTS_PROCESSING_CA_FILE", "/missing/legacy-ca"),
+        ];
+        let models = config(&base).models.unwrap();
+        assert_eq!(models.llm_url, "http://processor:8000");
+        assert_eq!(models.llm_key, "internal-key");
+        assert!(models.llm_ca_pem.is_none());
+        assert!(models.structured_tasks());
+        for url in [
+            "http://processor:8001",
+            "http://processor:8000/other",
+            "http://remote.example:8000",
+        ] {
+            let mut values = base.to_vec();
+            values.retain(|(name, _)| *name != "PTS_PROCESSOR_URL");
+            values.push(("PTS_PROCESSOR_URL", url));
+            values.push(("PTS_PROCESSING_ALLOW_HTTP", "true"));
+            assert!(
+                config(&values).models.is_none(),
+                "internal HTTP exception must not widen to {url}"
+            );
+        }
+        let mut missing = base.to_vec();
+        missing.retain(|(name, _)| *name != "PTS_PROCESSOR_KEY");
+        assert!(config(&missing).models.is_none());
     }
 
     #[test]

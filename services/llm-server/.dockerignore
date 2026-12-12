@@ -2,7 +2,5 @@
 !Dockerfile
 !requirements.lock
 !*.py
-!prompts/
-!prompts/**
 test*.py
 tests/

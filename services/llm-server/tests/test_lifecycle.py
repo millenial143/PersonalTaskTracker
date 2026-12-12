@@ -4,7 +4,7 @@ from pathlib import Path
 from uuid import uuid4
 import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from contracts import ProcessInput, RecoveryInput, ServiceError, TaskResult
+from contracts import GenerateInput, RecoveryInput, ServiceError, GenerateOutput
 from lifecycle import Lifecycle
 from settings import Settings
 from gpu_state import GpuState, initialize
@@ -21,7 +21,7 @@ class Runner:
         self.events.append("generate")
         try:
             await asyncio.sleep(self.delay)
-            return TaskResult(title="one", description=text)
+            return GenerateOutput(request_id=text.request_id, content="generic result", model="phi4", done_reason="stop")
         finally:
             self.events.append("request_closed")
     async def unload_all(self):
@@ -36,7 +36,7 @@ class Runner:
 
 
 def request():
-    return ProcessInput(mode="task", text="input", request_id=str(uuid4()), recording_id=str(uuid4()))
+    return GenerateInput(messages=[{"role":"user","content":"input"}], request_id=str(uuid4()))
 
 
 def test_timeout_closes_before_unload_and_free(tmp_path):

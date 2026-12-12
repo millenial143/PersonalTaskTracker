@@ -106,6 +106,9 @@ impl Default for Models {
     }
 }
 impl Models {
+    pub fn structured_tasks(&self) -> bool {
+        matches!(self.llm_protocol.as_str(), "v2" | "processor")
+    }
     pub fn asr_enabled(&self) -> bool {
         !self.asr_url.is_empty() && !self.asr_key.is_empty()
     }

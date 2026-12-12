@@ -309,7 +309,7 @@ def generate(args):
         key = token(supplied or previous.get("PTS_LLM_KEY") or secrets.token_urlsafe(32))
     if not 128 <= args.context <= 16384 or not 1 <= args.output_tokens < args.context or args.timeout <= 0:
         raise ValueError("Некорректный контекст/резерв ответа/deadline")
-    mounts = ["./prompts:/app/prompts:ro"]
+    mounts = []
     env = {"PTS_LLM_KEY": key, "PTS_LLM_MODEL": args.model, "OLLAMA_HOST": "http://ollama:11434",
            "PTS_GPU_MODE": args.gpu_mode, "PTS_GPU_STATE_DIR": "/gpu-state", "PTS_GPU_ID": args.gpu_device,
            "PTS_LLM_CONTEXT": args.context, "PTS_LLM_OUTPUT_TOKENS": args.output_tokens,

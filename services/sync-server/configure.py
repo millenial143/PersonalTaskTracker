@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import stat
 import ssl
@@ -209,6 +210,28 @@ def processing_key(name: str) -> str:
     return os.environ.get(name, os.environ.get(name.replace("PTS_", "LTT_", 1), ""))
 
 
+def processor_key(directory):
+    """Retain the private inter-container credential across regeneration."""
+    path = directory / "runtime.env"
+    if path.exists() or path.is_symlink():
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
+            raise ValueError("runtime.env должен быть обычным файлом не более 64 KiB")
+        values = [line.split("=", 1)[1] for line in path.read_text().splitlines() if line.startswith("PTS_PROCESSOR_KEY=")]
+        if len(values) > 1:
+            raise ValueError("Дублирующий PTS_PROCESSOR_KEY в runtime.env")
+        if values and values[0]:
+            return token(values[0])
+    return secrets.token_urlsafe(32)
+
+
+def gateway_origin(value, allow_http):
+    value = origin(value, allow_http)
+    parsed = urllib.parse.urlsplit(value)
+    if parsed.path or (parsed.scheme == "http" and not allow_http):
+        raise ValueError("Gateway URL: HTTPS без пути; HTTP требует --allow-processing-http")
+    return value
+
+
 def generate(args: argparse.Namespace) -> None:
     directory = args.output.resolve()
     if not directory.is_dir() or not (directory / "Dockerfile").is_file() or not (directory / "Cargo.toml").is_file():
@@ -247,9 +270,20 @@ def generate(args: argparse.Namespace) -> None:
     field("project", "Имя Compose-проекта", project_name)
     field("asr_url", "Whisper URL, пусто — без распознавания", lambda value: origin(value, args.allow_processing_http) if value.strip() else "", True)
     field("llm_url", "LLM URL, пусто — без обработки текста", lambda value: origin(value, args.allow_processing_http) if value.strip() else "", True)
-    field("llm_protocol", "Протокол LLM: v2 (новый сервер) или legacy_v1", lambda value: choice(value, ("legacy_v1", "v2")), bool(args.llm_url))
+    field("llm_protocol", "Протокол LLM: processor (рекомендуется), v2 (старый прямой API) или legacy_v1", lambda value: choice(value, ("legacy_v1", "v2", "processor")), bool(args.llm_url))
+    use_processor = args.llm_protocol == "processor"
+    if use_processor:
+        field("llm_url", "URL LLM gateway (HTTPS без пути)", lambda value: gateway_origin(value, args.allow_processing_http))
+        if not (directory / "processor" / "Dockerfile").is_file():
+            raise ValueError("Для processor скопируйте всю папку sync-server, включая processor/Dockerfile")
+        internal_key = processor_key(directory)
     field("gpu_mode", "GPU Whisper и LLM: shared (одна GPU) или dedicated", lambda value: choice(value, ("shared", "dedicated")), bool(args.llm_url))
-    field("llm_timeout_seconds", "Таймаут LLM, секунд (целое > 0)", positive_integer, bool(args.llm_url))
+    def sync_timeout(value):
+        value = positive_integer(value)
+        if use_processor and value <= 30:
+            raise ValueError("Для processor таймаут sync должен превышать 30 секунд")
+        return value
+    field("llm_timeout_seconds", "Таймаут LLM, секунд (для processor > 30)", sync_timeout, bool(args.llm_url))
     for stage, label in (("asr", "Whisper"), ("llm", "LLM")):
         if not hasattr(args, f"{stage}_ca"):
             setattr(args, f"{stage}_ca", None)
@@ -299,6 +333,8 @@ def generate(args: argparse.Namespace) -> None:
             if ca is not None:
                 certificates[stage] = ca
     names = ["compose.yaml", ".env", "runtime.env", "Caddyfile"]
+    if use_processor:
+        names.append("processor.env")
     names.extend(f"{stage}-ca.pem" for stage in certificates)
     existing = set()
     for name in names:
@@ -325,12 +361,17 @@ def generate(args: argparse.Namespace) -> None:
               "PTS_PROCESSING_ALLOW_HTTP": str(args.allow_processing_http).lower(),
               "PTS_ASR_CA_FILE": "/config/asr-ca.pem" if "asr" in certificates else "",
               "PTS_LLM_CA_FILE": "/config/llm-ca.pem" if "llm" in certificates else ""}
+    if use_processor:
+        values.update({"PTS_PROCESSOR_URL": "http://processor:8000", "PTS_PROCESSOR_KEY": internal_key,
+                       "PTS_LLM_URL": "", "PTS_LLM_KEY": "", "PTS_LLM_CA_FILE": ""})
     env = "".join(f"{key}={value}\n" for key, value in values.items()).encode()
     sync = {"image": "pts-sync-server:local", "build": {"context": ".", "dockerfile": "Dockerfile"},
             "env_file": [{"path": "runtime.env", "format": "raw"}],
             "volumes": ["sync-data:/data"], "read_only": True, "tmpfs": ["/tmp:size=32m"],
             "cap_drop": ["ALL"], "security_opt": ["no-new-privileges:true"], "restart": "unless-stopped"}
     for stage in certificates:
+        if use_processor and stage == "llm":
+            continue
         sync["volumes"].append(f"./{stage}-ca.pem:/config/{stage}-ca.pem:ro")
     binding = f"[{args.bind}]" if ":" in args.bind else args.bind
     caddy = {"image": "caddy:2.10.2-alpine", "ports": [f"{binding}:{args.https_port}:443"],
@@ -351,12 +392,32 @@ def generate(args: argparse.Namespace) -> None:
         caddyfile = f"{{\n    admin off\n}}\n{host} {{\n    reverse_proxy sync:8000\n}}\n"
     compose = {"name": args.project, "services": {"sync": sync, "caddy": caddy},
                "volumes": {"sync-data": {}, "caddy-data": {}, "caddy-config": {}}}
+    if use_processor:
+        processor = {"image": "pts-sync-processor:local", "build": {"context": "./processor"},
+                     "env_file": [{"path": "processor.env", "format": "raw"}],
+                     "volumes": ["./processor/prompts:/app/prompts:ro"], "read_only": True,
+                     "tmpfs": ["/tmp:size=32m"], "cap_drop": ["ALL"],
+                     "security_opt": ["no-new-privileges:true"], "restart": "unless-stopped",
+                     "stop_grace_period": "40s",
+                     "healthcheck": {"test": ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"], "interval": "10s", "timeout": "5s", "retries": 3}}
+        if "llm" in certificates:
+            processor["volumes"].append("./llm-ca.pem:/config/llm-ca.pem:ro")
+        compose["services"]["processor"] = processor
     files = {"runtime.env": env, ".env": f"COMPOSE_PROJECT_NAME={args.project}\n".encode(),
              "compose.yaml": (json.dumps(compose, indent=2) + "\n").encode(), "Caddyfile": caddyfile.encode()}
+    if use_processor:
+        settings = {"PTS_PROCESSOR_KEY": internal_key, "PTS_LLM_GATEWAY_URL": args.llm_url,
+                    "PTS_LLM_GATEWAY_KEY": llm_key,
+                    "PTS_LLM_GATEWAY_CA_FILE": "/config/llm-ca.pem" if "llm" in certificates else "",
+                    "PTS_LLM_GATEWAY_ALLOW_HTTP": str(args.allow_processing_http).lower(),
+                    "PTS_PROCESSOR_TIMEOUT_SECONDS": min(1770, max(1, args.llm_timeout_seconds - 30))}
+        files["processor.env"] = "".join(f"{key}={value}\n" for key,value in settings.items()).encode()
     for stage, ca in certificates.items():
         files[f"{stage}-ca.pem"] = ca
     publish_configuration(directory, files, existing)
     print(f"Созданы compose.yaml, .env, runtime.env и Caddyfile в {directory}")
+    if use_processor:
+        print("Также создан processor.env; внутренний ключ processor сохранён при повторной генерации. Processor запускается в этом Compose без внешнего порта.")
     print("Запуск: docker compose up -d --build")
     print(f"Адрес: https://{host}:{args.https_port}")
     if args.tls == "internal":
@@ -383,7 +444,7 @@ def main() -> None:
     parser.add_argument("--tls", choices=("internal", "public"), default="internal")
     parser.add_argument("--asr-url", default="", help="Базовый HTTPS URL Whisper, без /v1/transcribe")
     parser.add_argument("--llm-url", default="", help="Базовый HTTPS URL LLM, без /v1/process")
-    parser.add_argument("--llm-protocol", choices=("legacy_v1", "v2"), default="legacy_v1", help="v2 для нового LangChain-сервера; legacy_v1 для прежнего API")
+    parser.add_argument("--llm-protocol", choices=("legacy_v1", "v2", "processor"), default="legacy_v1", help="processor: внутренние цепочки + новый LLM gateway; v2/legacy_v1: прежние API")
     parser.add_argument("--llm-timeout-seconds", type=int, default=1800)
     parser.add_argument("--gpu-mode", choices=("shared", "dedicated"), default="dedicated", help="shared: конечный пакет ASR, затем конечный пакет LLM")
     parser.add_argument("--allow-processing-http", action="store_true", help="Разрешить HTTP обработки в доверенной сети")

@@ -818,6 +818,13 @@ async fn optional_processing_llm_only_skips_new_audio_and_processes_saved_transc
 
 #[tokio::test]
 async fn v2_structured_task_retains_transcript_and_does_not_overwrite_existing_task() {
+    structured_task_retains_transcript_and_does_not_overwrite_existing_task("v2").await;
+}
+#[tokio::test]
+async fn processor_structured_task_retains_transcript_and_does_not_overwrite_existing_task() {
+    structured_task_retains_transcript_and_does_not_overwrite_existing_task("processor").await;
+}
+async fn structured_task_retains_transcript_and_does_not_overwrite_existing_task(protocol: &str) {
     let router=Router::new()
         .route("/v1/transcribe",post(||async{Json(json!({"text":"исходная надиктованная задача"}))}))
         .route("/v2/process",post(|Json(value):Json<Value>|async move {
@@ -835,7 +842,7 @@ async fn v2_structured_task_retains_transcript_and_does_not_overwrite_existing_t
         asr_key: "key".into(),
         llm_url: url,
         llm_key: "key".into(),
-        llm_protocol: "v2".into(),
+        llm_protocol: protocol.into(),
         shared_gpu: true,
         ..Models::default()
     }))

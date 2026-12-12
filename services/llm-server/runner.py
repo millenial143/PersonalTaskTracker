@@ -1,46 +1,16 @@
-"""LangChain chain with owned HTTP transport and explicit Ollama lifecycle."""
+"""Generic Ollama HTTP gateway with owned, cancellable streaming transport."""
 import asyncio
-from contextlib import aclosing
-import hashlib
 import json
 import time
-from pathlib import Path
 import httpx
-from langchain_core.messages import SystemMessage, HumanMessage
-from langchain_ollama import ChatOllama
-from pydantic import ValidationError
-from contracts import BODY_LIMIT, ServiceError, TaskResult
+from contracts import BODY_LIMIT, ServiceError, GenerateOutput, resolved_options
 from context_guard import check_context
 from lifecycle import log
-
-
-class NoTruncationTransport(httpx.AsyncBaseTransport):
-    """Pinned Ollama accepts fields not yet exposed by ollama-python ChatRequest."""
-    def __init__(self, inner=None):
-        self.inner = inner or httpx.AsyncHTTPTransport(retries=0)
-
-    async def handle_async_request(self, request):
-        if request.url.path == "/api/chat":
-            data = json.loads(await request.aread())
-            data["truncate"] = False
-            data["shift"] = False
-            headers = dict(request.headers)
-            headers.pop("content-length", None)
-            request = httpx.Request(request.method, request.url, headers=headers,
-                                    json=data, extensions=request.extensions)
-        return await self.inner.handle_async_request(request)
-
-    async def aclose(self):
-        await self.inner.aclose()
 
 
 class OllamaRunner:
     def __init__(self, settings, transport=None):
         self.settings = settings
-        self.prompt = Path(settings.prompt_path).read_text()
-        if not self.prompt.strip():
-            raise ValueError("Empty task prompt")
-        self.prompt_version = "sha256:" + hashlib.sha256(self.prompt.encode()).hexdigest()
         self.transport = transport
         self.on_active = lambda: None
         self.http = httpx.AsyncClient(base_url=settings.ollama_url, timeout=10, trust_env=False, transport=transport)
@@ -69,7 +39,8 @@ class OllamaRunner:
             log("ollama_request_finished", method=method, route=path, status=status,
                 outcome=outcome, duration_ms=int((time.monotonic()-began)*1000))
 
-    async def preflight(self, text):
+    async def preflight(self, payload):
+        options = resolved_options(self.settings, payload)
         tags = (await self._json("GET", "/api/tags")).get("models")
         if not isinstance(tags, list):
             raise ServiceError("OLLAMA_UNAVAILABLE")
@@ -78,65 +49,101 @@ class OllamaRunner:
         if tag is None:
             raise ServiceError("MODEL_NOT_READY")
         shown = await self._json("POST", "/api/show", json={"model": self.settings.model})
-        check_context(self.settings, self.prompt, text, tag, shown)
+        check_context(payload, options, tag, shown)
 
-    async def generate(self, text):
-        # A fresh per-chain client has no detached calls and can be forcibly closed.
-        llm = ChatOllama(model=self.settings.model, base_url=self.settings.ollama_url,
-                         temperature=0, num_ctx=self.settings.context, num_predict=self.settings.output_tokens,
-                         keep_alive=int(self.settings.deadline+self.settings.idle+30),
-                         format=TaskResult.model_json_schema(),
-                         client_kwargs={"timeout": self.settings.deadline, "trust_env": False},
-                         async_client_kwargs={"transport": NoTruncationTransport(self.transport)})
-        content = ""
-        final = {}
-        started = False
+    async def generate(self, payload):
+        body = {"model": self.settings.model,
+                "messages": [message.model_dump() for message in payload.messages],
+                "options": resolved_options(self.settings, payload),
+                "keep_alive": int(self.settings.deadline+self.settings.idle+30),
+                "stream": True, "truncate": False, "shift": False}
+        if payload.response_format is not None:
+            body["format"] = payload.response_format
+        client = httpx.AsyncClient(base_url=self.settings.ollama_url, timeout=httpx.Timeout(self.settings.deadline, connect=10),
+                                   trust_env=False, transport=self.transport)
         began, outcome = time.monotonic(), "error"
-        log("model_request_started", model=self.settings.model, route="/api/chat")
+        log("model_request_started", request_id=payload.request_id, model=self.settings.model, route="/api/chat")
+        pieces, content_bytes, wire_bytes = [], 0, 0
+        pending = b""
+        done_reason = None
+        started = False
         try:
-            async with aclosing(llm.astream([SystemMessage(content=self.prompt), HumanMessage(content=text)])) as stream:
-                async for chunk in stream:
-                    if not started:
-                        self.on_active()
-                        started = True
-                    if not isinstance(chunk.content, str):
+            async with client.stream("POST", "/api/chat", json=body) as response:
+                if response.status_code != 200:
+                    if response.status_code == 404:
+                        raise ServiceError("MODEL_NOT_READY")
+                    if response.status_code == 400:
+                        raise ServiceError("INVALID_REQUEST", 422, False)
+                    raw = b""
+                    async for part in response.aiter_bytes():
+                        raw += part
+                        if len(raw) > BODY_LIMIT:
+                            break
+                    code = "MODEL_OOM" if b"out of memory" in raw.lower() or b"cuda error" in raw.lower() else "OLLAMA_UNAVAILABLE"
+                    raise ServiceError(code)
+                async for part in response.aiter_bytes():
+                    wire_bytes += len(part)
+                    pending += part
+                    if len(pending) > BODY_LIMIT or wire_bytes > 8*BODY_LIMIT:
                         raise ServiceError("INVALID_MODEL_OUTPUT", 502)
-                    content += chunk.content
-                    if len(content.encode()) > BODY_LIMIT:
-                        raise ServiceError("INVALID_MODEL_OUTPUT", 502)
-                    final.update(chunk.response_metadata)
-            if final.get("done_reason") != "stop":
+                    while b"\n" in pending:
+                        line, pending = pending.split(b"\n", 1)
+                        if not line.strip():
+                            continue
+                        try:
+                            chunk = json.loads(line)
+                            if not isinstance(chunk, dict):
+                                raise ValueError()
+                            if "error" in chunk:
+                                raw = str(chunk["error"]).lower()
+                                raise ServiceError("MODEL_OOM" if "out of memory" in raw or "cuda error" in raw else "OLLAMA_UNAVAILABLE")
+                            if type(chunk.get("done")) is not bool:
+                                raise ValueError()
+                            content = chunk["message"]["content"]
+                            if not isinstance(content, str):
+                                raise ValueError()
+                            content_bytes += len(content.encode("utf-8"))
+                            if content_bytes > BODY_LIMIT:
+                                raise ValueError()
+                            pieces.append(content)
+                            if chunk["done"]:
+                                done_reason = chunk.get("done_reason")
+                                if done_reason not in ("stop", "length"):
+                                    raise ValueError()
+                        except (ValueError, KeyError, TypeError):
+                            raise ServiceError("INVALID_MODEL_OUTPUT", 502) from None
+                        if not started:
+                            self.on_active()
+                            started = True
+                        if done_reason:
+                            break
+                    if done_reason:
+                        break
+            if done_reason is None:
+                raise ServiceError("INVALID_MODEL_OUTPUT", 502)
+            result = GenerateOutput(request_id=payload.request_id, content="".join(pieces), model=self.settings.model,
+                                    done_reason=done_reason)
+            if len(result.model_dump_json().encode()) > BODY_LIMIT:
                 raise ServiceError("INVALID_MODEL_OUTPUT", 502)
             try:
-                result = TaskResult.model_validate_json(content)
-            except (ValidationError, ValueError):
-                raise ServiceError("INVALID_MODEL_OUTPUT", 502) from None
-            try:
                 for model in await self.running():
-                    log("model_placement", model=model["name"], placement="unknown",
-                        size=model.get("size"), size_vram=model.get("size_vram"))
+                    log("model_placement", model=model["name"], placement="unknown", size=model.get("size"), size_vram=model.get("size_vram"))
             except ServiceError:
                 log("model_placement", model=self.settings.model, placement="unknown")
             outcome = "success"
             return result
-        except ServiceError:
-            raise
         except asyncio.CancelledError:
             outcome = "cancelled"
-            log("model_request_cancelled", model=self.settings.model)
+            log("model_request_cancelled", request_id=payload.request_id, model=self.settings.model)
             raise
-        except Exception as error:
-            # Classify only; never log exception text (it may contain input/output).
-            raw = str(error).lower()
-            code = "MODEL_OOM" if "out of memory" in raw or "cuda error" in raw else "OLLAMA_UNAVAILABLE"
-            raise ServiceError(code) from None
+        except httpx.TimeoutException:
+            raise ServiceError("MODEL_TIMEOUT") from None
+        except httpx.HTTPError:
+            raise ServiceError("OLLAMA_UNAVAILABLE") from None
         finally:
-            # Pinned langchain-ollama wraps ollama.AsyncClient -> httpx.AsyncClient.
-            # Closing the owned pool guarantees the underlying in-flight HTTP is closed.
-            await llm._async_client._client.aclose()
-            llm._client._client.close()
-            log("model_request_transport_closed", model=self.settings.model)
-            log("model_request_finished", model=self.settings.model, outcome=outcome,
+            await client.aclose()
+            log("model_request_transport_closed", request_id=payload.request_id, model=self.settings.model)
+            log("model_request_finished", request_id=payload.request_id, model=self.settings.model, outcome=outcome,
                 duration_ms=int((time.monotonic()-began)*1000))
 
     async def running(self):

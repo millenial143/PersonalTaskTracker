@@ -1,4 +1,4 @@
-"""One chain at a time; durable ownership outlives API crashes."""
+"""One generation at a time; durable ownership outlives API crashes."""
 import asyncio
 import json
 import sys
@@ -103,11 +103,11 @@ class Lifecycle:
                     raise ServiceError("GPU_BUSY")
                 try:
                     async with asyncio.timeout(self.settings.deadline):
-                        await self.runner.preflight(payload.text)
+                        await self.runner.preflight(payload)
                         await self._acquire()
                         self._phase("loading")
                         self.model_may_be_loaded = True
-                        result = await self.runner.generate(payload.text)
+                        result = await self.runner.generate(payload)
                         self._phase("idle")
                         self.idle_task = asyncio.create_task(self._idle())
                         return result
